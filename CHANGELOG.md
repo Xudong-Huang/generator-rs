@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The PowerPC64 assembly is now included with `global_asm!` instead of being
   compiled by the `cc` build dependency, which has been removed.
+- Removed `build.rs` and the `rustversion` build dependency; the nightly-only
+  benchmarks are now gated behind the `nightly` Cargo feature and run with
+  `cargo bench --features nightly`.
 
 ### Fixed
 

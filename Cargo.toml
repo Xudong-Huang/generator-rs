@@ -12,7 +12,10 @@ readme = "README.md"
 keywords = ["generator", "coroutine", "green", "thread", "fiber"]
 categories = ["data-structures", "algorithms"]
 exclude = [".gitignore", ".travis.yml", "appveyor.yml", "benches/**/*"]
-build = "build.rs"
+
+[features]
+# Enables the nightly-only libtest benchmarks: cargo bench --features nightly
+nightly = []
 
 
 [target.'cfg(windows)'.dependencies]
@@ -29,8 +32,12 @@ libc = "0.2.100"
 [dependencies]
 log = "0.4"
 
-[build-dependencies]
-rustversion = "1.0"
+# Nightly-only libtest benchmarks; require the `nightly` feature so that
+# stable builds skip the target instead of failing on #![feature(test)].
+[[bench]]
+name = "lib"
+path = "benches/lib.rs"
+required-features = ["nightly"]
 
 # release build
 [profile.release]
