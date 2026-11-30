@@ -1,6 +1,8 @@
 use crate::detail::{align_down, mut_offset};
 use crate::stack::Stack;
 
+std::arch::global_asm!(include_str!("asm/asm_ppc64le_elf.S"));
+
 // first argument is task handle, second is thunk ptr
 pub type InitFn = extern "C" fn(usize, *mut usize) -> !;
 

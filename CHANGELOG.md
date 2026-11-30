@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added GNU/Hurd support (uses `mmap` without `MAP_STACK`).
 
+### Changed
+
+- The PowerPC64 assembly is now included with `global_asm!` instead of being
+  compiled by the `cc` build dependency, which has been removed.
+
 ### Fixed
 
 - Detected stack overflows triggered by writes to the Windows guard page and
