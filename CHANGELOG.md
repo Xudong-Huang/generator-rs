@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.13] - 2026-11-30
 
 ### Added
 
@@ -15,9 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The PowerPC64 assembly is now included with `global_asm!` instead of being
   compiled by the `cc` build dependency, which has been removed.
-- Removed `build.rs` and the `rustversion` build dependency; the nightly-only
-  benchmarks are now gated behind the `nightly` Cargo feature and run with
-  `cargo bench --features nightly`.
 
 ### Fixed
 
@@ -31,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Removed an unused Travis CI script.
+- Removed `build.rs` and the `rustversion` build dependency; the nightly-only
+  benchmarks are now gated behind the `nightly` Cargo feature and run with
+  `cargo bench --features nightly`.
 
 ## [0.8.12] - 2026-11-05
 
@@ -513,7 +513,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `yield_from`.
 - x86_64 Unix support (nightly Rust).
 
-[Unreleased]: https://github.com/Xudong-Huang/generator-rs/compare/0.8.12...HEAD
+[Unreleased]: https://github.com/Xudong-Huang/generator-rs/compare/0.8.13...HEAD
+[0.8.13]: https://github.com/Xudong-Huang/generator-rs/compare/0.8.12...0.8.13
 [0.8.12]: https://github.com/Xudong-Huang/generator-rs/compare/0.8.11...0.8.12
 [0.8.11]: https://github.com/Xudong-Huang/generator-rs/compare/0.8.10...0.8.11
 [0.8.10]: https://github.com/Xudong-Huang/generator-rs/compare/0.8.9...0.8.10
