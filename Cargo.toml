@@ -19,12 +19,7 @@ nightly = []
 
 
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.100"
-windows-sys = { version = "0.61.2", features = [
-    "Win32_Foundation",
-    "Win32_System_Console",
-    "Win32_System_Memory",
-] }
+windows-link = "0.101"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.100"

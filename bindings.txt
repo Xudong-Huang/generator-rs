@@ -1,10 +1,20 @@
 --out src/stack/windows_bindings.rs
+--sys
 
 --filter
     AddVectoredExceptionHandler
+    EXCEPTION_ACCESS_VIOLATION
+    EXCEPTION_STACK_OVERFLOW
     GetStdHandle
+    GetSystemInfo
+    MEM_COMMIT
+    MEM_RELEASE
+    MEM_RESERVE
+    PAGE_GUARD
+    PAGE_READONLY
+    PAGE_READWRITE
+    STD_ERROR_HANDLE
     VirtualAlloc
     VirtualFree
     VirtualProtect
-    GetSystemInfo
     WriteFile

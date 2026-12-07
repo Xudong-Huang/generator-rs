@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 )]
 mod windows_bindings;
 
-use windows_bindings::Windows::Win32::{GetSystemInfo, VirtualAlloc, VirtualFree, VirtualProtect};
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE,
+use windows_bindings::{
+    GetSystemInfo, VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
+    PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE,
 };
 
 use super::SysStack;
@@ -23,7 +23,12 @@ use super::SysStack;
 pub mod overflow;
 
 pub unsafe fn allocate_stack(size: usize) -> io::Result<SysStack> {
-    let ptr = VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    let ptr = VirtualAlloc(
+        std::ptr::null_mut(),
+        size,
+        (MEM_COMMIT | MEM_RESERVE) as u32,
+        PAGE_READWRITE as u32,
+    );
 
     if ptr.is_null() {
         Err(io::Error::last_os_error())
@@ -38,13 +43,12 @@ pub unsafe fn protect_stack(stack: &SysStack) -> io::Result<SysStack> {
 
     debug_assert!(stack.len().is_multiple_of(page_size) && stack.len() != 0);
 
-    if !VirtualProtect(
+    if VirtualProtect(
         stack.bottom(),
         page_size,
-        PAGE_READONLY | PAGE_GUARD,
+        (PAGE_READONLY | PAGE_GUARD) as u32,
         &mut old_prot,
-    )
-    .as_bool()
+    ) == 0
     {
         return Err(io::Error::last_os_error());
     }
@@ -54,7 +58,7 @@ pub unsafe fn protect_stack(stack: &SysStack) -> io::Result<SysStack> {
 }
 
 pub unsafe fn deallocate_stack(ptr: *mut c_void, _: usize) {
-    let _ = VirtualFree(ptr, 0, MEM_RELEASE);
+    let _ = VirtualFree(ptr, 0, MEM_RELEASE as u32);
 }
 
 pub fn page_size() -> usize {

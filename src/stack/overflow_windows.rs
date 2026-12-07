@@ -1,12 +1,13 @@
-use super::windows_bindings::Windows::Win32::{
-    AddVectoredExceptionHandler, GetStdHandle, WriteFile, CONTEXT, EXCEPTION_POINTERS,
+#[cfg(target_arch = "aarch64")]
+use super::windows_bindings::ARM64_NT_CONTEXT as CONTEXT;
+#[cfg(target_arch = "x86_64")]
+use super::windows_bindings::CONTEXT;
+use super::windows_bindings::{
+    AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_ACCESS_VIOLATION,
+    EXCEPTION_POINTERS, EXCEPTION_STACK_OVERFLOW, STD_ERROR_HANDLE,
 };
 use crate::rt::{guard, Context, ContextStack};
 use std::sync::Once;
-use windows_sys::Win32::{
-    Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_STACK_OVERFLOW},
-    System::Console::STD_ERROR_HANDLE,
-};
 
 unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTERS) -> i32 {
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
@@ -43,10 +44,10 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
         let handle = GetStdHandle(STD_ERROR_HANDLE);
         let _ = WriteFile(
             handle,
-            Some(msg.as_ptr() as *const std::ffi::c_void),
+            msg.as_ptr().cast(),
             msg.len() as u32,
-            Some(&mut written),
-            None,
+            &mut written,
+            std::ptr::null_mut(),
         );
 
         let env = ContextStack::current();
