@@ -74,6 +74,32 @@ jobs:
       - name: Test Release
         run: cross test --target ${{ matrix.target.tool }} --release
 
+  windows-i686:
+    # 32-bit Windows can run natively (WoW64) but is not the host triple, so
+    # it is tested with plain cargo instead of `cross`.
+    name: ${{ matrix.channel }} Test on Windows-i686
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        channel:
+          - stable
+          - nightly
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup rust toolchain
+        run: |
+          rustup default ${{ matrix.channel }}
+          rustup target add i686-pc-windows-msvc
+
+      - name: Test
+        run: cargo test --target i686-pc-windows-msvc
+
+      - name: Test Release
+        run: cargo test --target i686-pc-windows-msvc --release
+
   build-only:
     name: ${{ matrix.channel }} Build on ${{ matrix.target }}
     runs-on: ubuntu-latest

@@ -72,6 +72,7 @@ fn main() {
 * This crate supports below platforms, welcome to contribute with other arch and platforms
 
     - i686 Linux
+    - i686 Windows
     - i686 OpenBSD (no CI)
     - x86_64 Linux
     - x86_64 macOS

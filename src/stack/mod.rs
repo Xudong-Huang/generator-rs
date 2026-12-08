@@ -36,6 +36,10 @@ cfg_select! {
     target_arch = "powerpc64" => {
         const INITIAL_FRAME_WORDS: usize = 4;
     }
+    // return address, a zero word, and the SEHOP terminator record
+    all(windows, target_arch = "x86") => {
+        const INITIAL_FRAME_WORDS: usize = 4;
+    }
     // return address and a zero word
     any(target_arch = "x86", target_arch = "x86_64") => {
         const INITIAL_FRAME_WORDS: usize = 2;
