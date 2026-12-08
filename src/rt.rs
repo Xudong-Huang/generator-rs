@@ -17,7 +17,9 @@ use crate::reg_context::RegContext;
 // suspended generator is `REF_IDLE`. If the body returns without yielding,
 // the outstanding resume remains and the generator is done. `raw_cancel`
 // records `REF_CANCELLED`, which also makes the resumed body panic at its
-// yield point.
+// yield point. `REF_CANCELLED` is sticky: while it is set, yield points
+// refuse to suspend and re-raise instead, so a body that catches the cancel
+// panic cannot park itself on a stack that is about to be released.
 pub(crate) const REF_IDLE: usize = 0;
 pub(crate) const REF_ACTIVE: usize = 1;
 pub(crate) const REF_CANCELLED: usize = 2;
@@ -57,6 +59,10 @@ pub enum Error {
     /// Done panic
     Done,
     /// Cancel panic
+    ///
+    /// Raised inside a suspended generator to force-unwind its stack when it
+    /// is cancelled or dropped; yield points keep re-raising it while the
+    /// cancellation is in progress.
     Cancel,
     /// Type mismatch panic
     TypeErr,

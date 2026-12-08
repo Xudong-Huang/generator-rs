@@ -35,6 +35,12 @@ pub(crate) fn unlikely(b: bool) -> bool {
 }
 
 /// the generator obj type, the functor passed to it must be Send
+///
+/// Dropping a suspended generator force-unwinds its body before releasing
+/// the stack: the body is resumed with a `Cancel` panic at its yield point
+/// (even when the dropping thread is itself unwinding a panic), so the
+/// destructors of all stack-local values run. A body that catches the panic
+/// cannot stay suspended; every further yield attempt re-raises it.
 pub struct GeneratorObj<'a, A, T, const LOCAL: bool> {
     gen: StackBox<GeneratorImpl<'a, A, T>>,
 }
@@ -220,10 +226,13 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
 
     /// Cancel the generator.
     ///
-    /// A suspended generator is resumed with a `Cancel` panic at its yield
-    /// point, which unwinds its body and finishes it. A generator that has
-    /// not started is finished without running its body: its closure is
-    /// dropped. Cancelling a generator that is already done does nothing.
+    /// A suspended generator is force-unwound: it is resumed with a `Cancel`
+    /// panic at its yield point, which unwinds its body, runs the destructors
+    /// of its stack-local values and finishes it. A body that catches the
+    /// panic cannot suspend again: every further yield attempt re-raises it.
+    /// A generator that has not started is finished without running its body:
+    /// its closure is dropped. Cancelling a generator that is already done
+    /// does nothing.
     pub fn cancel(&mut self) {
         self.gen.cancel()
     }
@@ -641,9 +650,32 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         // panic::set_hook(old);
     }
 
+    /// Force-unwind a suspended run until its body has left its stack.
+    ///
+    /// Resuming with `raw_cancel` makes the body panic at its yield point, so
+    /// unwinding runs the destructors of every stack-local value. A body that
+    /// catches that panic cannot suspend again (the yield points re-raise
+    /// while the context is cancelled), but should it manage to park itself
+    /// anyway, inject the cancel again: dropping the generator is about to
+    /// release the stack, and a body still living on it would leak its
+    /// resources.
+    fn force_unwind(&mut self) {
+        loop {
+            self.raw_cancel();
+
+            // `raw_cancel` returns once the body has either suspended or
+            // reached the generator root. A body that reached the root leaves
+            // the context cancelled (the root yields without touching
+            // `_ref`); a body that is still suspended leaves it active.
+            if self.context._ref & REF_STATE_MASK != REF_ACTIVE {
+                break;
+            }
+        }
+    }
+
     /// Cancel the generator.
     ///
-    /// A suspended run is resumed with a `Cancel` panic that unwinds its
+    /// A suspended run is force-unwound with a `Cancel` panic that unwinds its
     /// stack; a run that never started is dropped without being executed.
     fn cancel(&mut self) {
         if self.is_done() {
@@ -655,7 +687,7 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
             self.f.take();
             self.context._ref = REF_ACTIVE;
         } else {
-            self.raw_cancel();
+            self.force_unwind();
         }
     }
 
@@ -674,15 +706,12 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
 impl<A, T> Drop for GeneratorImpl<'_, A, T> {
     fn drop(&mut self) {
         if self.context.overflowed {
-            // The overflow handler yields out of the generator without
+            // The overflow handler yielded out of the generator without
             // unwinding its frames, so the functor block allocated by
             // `init_code` is still reserved. Tell the stack bookkeeping not to
-            // enforce the LIFO check for this box.
+            // enforce the LIFO check for this box. The frames themselves were
+            // abandoned; there is no valid stack left to resume or unwind.
             self.stack.abandon();
-        }
-
-        // when the thread is already panic, do nothing
-        if thread::panicking() {
             return;
         }
 
@@ -691,9 +720,15 @@ impl<A, T> Drop for GeneratorImpl<'_, A, T> {
             return;
         }
 
+        // Force-unwind the suspended body so that all stack-local values are
+        // dropped before the stack is released. This also happens while the
+        // thread is already unwinding another panic: the `Cancel` panic is
+        // caught at the generator root (`gen_init_impl`'s
+        // `catch_unwind_filter`) and never escapes into the outer unwind, so
+        // it cannot abort the process.
         if !self.is_done() {
             trace!("generator is not done while drop");
-            self.raw_cancel()
+            self.force_unwind();
         }
 
         assert!(self.is_done());
@@ -703,13 +738,16 @@ impl<A, T> Drop for GeneratorImpl<'_, A, T> {
             // here we should record the stack in the class
             // next time will just use
             // set_stack_size::<F>(used_stack);
-        } else if !self.context.overflowed {
+        } else if !self.context.overflowed && !thread::panicking() {
             // Only surface the overflow here when the guard-page handler did
             // not already deliver it through `context.err`: a caller that
             // caught that error must be able to drop the generator normally.
+            // The flag also stays set because the sentinel this check relies
+            // on is destroyed by an overflow; it can be set during the
+            // force-unwind above as well. A drop that runs while the thread is
+            // unwinding must not raise a second panic over the first one.
             // This check is the fallback for a stack that was filled to the
-            // bottom without faulting. The flag also stays set because the
-            // sentinel this check relies on is destroyed by an overflow.
+            // bottom without faulting.
             error!("stack overflow detected!");
             panic::panic_any(Error::StackErr);
         }

@@ -49,6 +49,15 @@ fn raw_yield<T: Any>(env: &ContextStack, context: &mut Context, v: T) {
         panic!("yield from none generator context");
     }
 
+    // A cancelled generator is being force-unwound (by `cancel` or by the
+    // destructor): the body must not be able to suspend again, because the
+    // generator already reports done and its stack is about to be released,
+    // which would leak every stack-local value. Re-raise at every yield
+    // attempt until the body has unwound out of its stack.
+    if unlikely(context._ref != REF_ACTIVE) {
+        std::panic::panic_any(Error::Cancel);
+    }
+
     context.set_ret(v);
     context._ref -= 1;
     raw_yield_now(env, context);

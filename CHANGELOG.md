@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Dropping a suspended generator or coroutine now force-unwinds its body,
+  running the destructors of all stack-local values before the stack is
+  released. This also happens while the dropping thread is unwinding another
+  panic (for example a nested generator dropped by a cancelled outer body), so
+  stack-local resources no longer leak.
+
+### Changed
+
+- Cancellation re-raises `Cancel` at every yield attempt until the body has
+  left its stack, so a body that catches the panic can no longer suspend
+  itself and be released without its destructors running.
+
 ## [0.8.13] - 2026-11-30
 
 ### Added

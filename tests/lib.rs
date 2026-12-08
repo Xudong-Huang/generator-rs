@@ -479,6 +479,114 @@ fn test_drop_coroutine_does_not_run_user_code() {
 }
 
 #[test]
+fn test_drop_force_unwinds_a_swallowed_cancel() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct Guard(Arc<AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let unwound = Arc::new(AtomicBool::new(false));
+    let yields = Arc::new(AtomicUsize::new(0));
+    let guard_unwound = unwound.clone();
+    let yield_count = yields.clone();
+    let mut g = Gn::<()>::new_scoped_opt(PANIC_TEST_STACK_SIZE, move |mut s: Scope<(), ()>| {
+        let _guard = Guard(guard_unwound);
+        // `drop` cancels this yield and the body swallows the panic.
+        let _ = catch_unwind(AssertUnwindSafe(|| s.yield_with(())));
+        // It then tries to suspend again. The forced unwind must re-raise
+        // here instead of parking a body whose generator already reports done
+        // (the stack is about to be released, so its locals would leak).
+        yield_count.fetch_add(1, Ordering::SeqCst);
+        let _ = catch_unwind(AssertUnwindSafe(|| s.yield_with(())));
+    });
+
+    assert_eq!(g.next(), Some(()));
+    drop(g);
+
+    assert!(
+        unwound.load(Ordering::SeqCst),
+        "drop leaked the suspended body"
+    );
+    assert_eq!(yields.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn test_drop_force_unwinds_while_thread_is_panicking() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct Guard(Arc<AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let unwound = Arc::new(AtomicBool::new(false));
+    let guard_unwound = unwound.clone();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut g = Gn::<()>::new_scoped_opt(PANIC_TEST_STACK_SIZE, move |mut s: Scope<(), ()>| {
+            let _guard = Guard(guard_unwound);
+            s.yield_with(());
+        });
+        assert_eq!(g.next(), Some(()));
+        panic!("panic on the host stack");
+        // `g` is dropped here while this panic unwinds the thread
+    }));
+
+    assert!(
+        result.is_err(),
+        "the host panic must reach the catch_unwind"
+    );
+    assert!(
+        unwound.load(Ordering::SeqCst),
+        "drop during panic leaked the suspended body"
+    );
+}
+
+#[test]
+fn test_drop_force_unwinds_nested_generator() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct Guard(Arc<AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let inner_unwound = Arc::new(AtomicBool::new(false));
+    let guard_unwound = inner_unwound.clone();
+    let mut outer = Gn::<()>::new_scoped_opt(PANIC_TEST_STACK_SIZE, move |mut s| {
+        let inner =
+            Gn::<()>::new_scoped_opt(PANIC_TEST_STACK_SIZE, move |mut is: Scope<(), ()>| {
+                let _guard = Guard(guard_unwound);
+                is.yield_with(());
+            });
+        let _ = s.yield_from(inner);
+    });
+
+    assert_eq!(outer.next(), Some(()));
+    // Dropping the outer generator force-unwinds its body; that unwinding
+    // drops the suspended inner generator while the thread is already
+    // panicking, and the inner drop must force-unwind it as well instead of
+    // leaking its stack locals.
+    drop(outer);
+    assert!(
+        inner_unwound.load(Ordering::SeqCst),
+        "nested generator leaked its stack"
+    );
+}
+
+#[test]
 fn test_local_data() {
     static LOCAL: u8 = 0;
     let local = &LOCAL as *const u8 as *mut u8;
