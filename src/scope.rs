@@ -4,7 +4,7 @@
 
 use std::marker::PhantomData;
 
-use crate::gen_impl::Generator;
+use crate::gen_impl::{unlikely, Generator};
 use crate::rt::{Context, ContextStack, Error, REF_ACTIVE};
 use crate::yield_::raw_yield_now;
 
@@ -58,6 +58,15 @@ impl<'a, A, T> Scope<'_, 'a, A, T> {
         // check the context
         if !context.is_generator() {
             panic!("yield from none generator context");
+        }
+
+        // A cancelled generator is being force-unwound (by `cancel` or by the
+        // destructor): the body must not be able to suspend again, because
+        // the generator already reports done and its stack is about to be
+        // released, which would leak every stack-local value. Re-raise at
+        // every yield attempt until the body has unwound out of its stack.
+        if unlikely(context._ref != REF_ACTIVE) {
+            std::panic::panic_any(Error::Cancel);
         }
 
         self.set_ret(v);

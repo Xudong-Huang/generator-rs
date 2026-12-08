@@ -1,11 +1,13 @@
+use super::windows_bindings::{
+    AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_POINTERS,
+};
+// windows-bindgen 0.103 no longer re-exports the ARM64 context struct as `CONTEXT`.
 #[cfg(target_arch = "aarch64")]
 use super::windows_bindings::ARM64_NT_CONTEXT as CONTEXT;
-#[cfg(target_arch = "x86_64")]
+#[cfg(not(target_arch = "aarch64"))]
 use super::windows_bindings::CONTEXT;
-use super::windows_bindings::{
-    AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_ACCESS_VIOLATION,
-    EXCEPTION_POINTERS, EXCEPTION_STACK_OVERFLOW, STD_ERROR_HANDLE,
-};
+#[cfg(target_arch = "x86")]
+use crate::detail::seh_resume_trampoline;
 use crate::rt::{guard, Context, ContextStack};
 use std::sync::Once;
 
@@ -17,6 +19,8 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
     let rec = &(*info.ExceptionRecord);
     let context = &mut (*info.ContextRecord);
 
+    #[cfg(target_arch = "x86")]
+    let fault_sp = context.Esp as usize;
     #[cfg(target_arch = "x86_64")]
     let fault_sp = context.Rsp as usize;
     #[cfg(target_arch = "aarch64")]
@@ -106,6 +110,41 @@ unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
     *((teb + 0x08) as *mut usize) = stack_base;
     *((teb + 0x10) as *mut usize) = stack_limit;
     *((teb + 0x1478) as *mut usize) = dealloc_stack;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
+    let [ebx, esp, ebp, esi, edi, seh_chain, stack_base, stack_limit, dealloc_stack] =
+        parent.regs.regs.gpr;
+
+    // resume as if the parent returned from swap_registers
+    let eip = *(esp as *const usize);
+    let esp = esp + std::mem::size_of::<usize>();
+
+    context.Ebx = ebx as u32;
+    context.Esp = esp as u32;
+    context.Ebp = ebp as u32;
+    context.Esi = esi as u32;
+    context.Edi = edi as u32;
+    // The exception handler's epilogue restores the exception chain it was
+    // entered with, so the resumed context's chain has to be installed after
+    // it returns: the trampoline does that, then jumps to the saved return
+    // address.
+    context.Eax = seh_chain as u32;
+    context.Edx = eip as u32;
+    context.Eip = seh_resume_trampoline as *const () as u32;
+
+    let teb: usize;
+
+    unsafe {
+        std::arch::asm!("mov {0}, fs:[0x18]", out(reg) teb);
+    }
+
+    // The exception chain is installed by `seh_resume_trampoline` instead:
+    // the handler's own epilogue restores the chain it was entered with.
+    *((teb + 0x04) as *mut usize) = stack_base;
+    *((teb + 0x08) as *mut usize) = stack_limit;
+    *((teb + 0xE0C) as *mut usize) = dealloc_stack;
 }
 
 #[cfg(target_arch = "aarch64")]

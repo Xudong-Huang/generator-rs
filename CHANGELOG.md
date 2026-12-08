@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- 32-bit Windows (`i686-pc-windows-msvc`) support, including CI coverage.
+- Dropping a suspended generator or coroutine now force-unwinds its body,
+  running the destructors of all stack-local values before the stack is
+  released. This also happens while the dropping thread is unwinding another
+  panic (for example a nested generator dropped by a cancelled outer body), so
+  stack-local resources no longer leak.
+
+### Changed
+
+- Updated `windows-core`/`windows-sys` to 0.101 and `windows-bindgen` to 0.103,
+  regenerating the Windows bindings with the flat raw-pointer signatures; the
+  aarch64 `CONTEXT` alias removed by the new bindings is now defined in the
+  overflow handler.
+- Cancellation re-raises `Cancel` at every yield attempt until the body has
+  left its stack, so a body that catches the panic can no longer suspend
+  itself and be released without its destructors running.
+- The supported-platform list in the README is now a per-architecture table.
+
 ## [0.8.13] - 2026-11-30
 
 ### Added
