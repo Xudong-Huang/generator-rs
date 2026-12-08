@@ -5,6 +5,7 @@ use super::windows_bindings::ARM64_NT_CONTEXT as CONTEXT;
 use super::windows_bindings::CONTEXT;
 #[cfg(target_arch = "x86")]
 use crate::detail::seh_resume_trampoline;
+
 use super::windows_bindings::{
     AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_POINTERS, EXCEPTION_STACK_OVERFLOW, STD_ERROR_HANDLE,
