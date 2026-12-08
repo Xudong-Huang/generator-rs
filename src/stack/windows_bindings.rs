@@ -1,10 +1,10 @@
-windows_core::link!("kernel32.dll" "system" fn AddVectoredExceptionHandler(first : ULONG, handler : PVECTORED_EXCEPTION_HANDLER) -> PVOID);
-windows_core::link!("kernel32.dll" "system" fn GetStdHandle(nstdhandle : DWORD) -> HANDLE);
-windows_core::link!("kernel32.dll" "system" fn GetSystemInfo(lpsysteminfo : LPSYSTEM_INFO));
-windows_core::link!("kernel32.dll" "system" fn VirtualAlloc(lpaddress : LPVOID, dwsize : SIZE_T, flallocationtype : DWORD, flprotect : DWORD) -> LPVOID);
-windows_core::link!("kernel32.dll" "system" fn VirtualFree(lpaddress : LPVOID, dwsize : SIZE_T, dwfreetype : DWORD) -> windows_core::BOOL);
-windows_core::link!("kernel32.dll" "system" fn VirtualProtect(lpaddress : LPVOID, dwsize : SIZE_T, flnewprotect : DWORD, lpfloldprotect : PDWORD) -> windows_core::BOOL);
-windows_core::link!("kernel32.dll" "system" fn WriteFile(hfile : HANDLE, lpbuffer : LPCVOID, nnumberofbytestowrite : DWORD, lpnumberofbyteswritten : LPDWORD, lpoverlapped : LPOVERLAPPED) -> windows_core::BOOL);
+windows_link::link!("kernel32.dll" "system" fn AddVectoredExceptionHandler(first : ULONG, handler : PVECTORED_EXCEPTION_HANDLER) -> PVOID);
+windows_link::link!("kernel32.dll" "system" fn GetStdHandle(nstdhandle : DWORD) -> HANDLE);
+windows_link::link!("kernel32.dll" "system" fn GetSystemInfo(lpsysteminfo : LPSYSTEM_INFO));
+windows_link::link!("kernel32.dll" "system" fn VirtualAlloc(lpaddress : LPVOID, dwsize : SIZE_T, flallocationtype : DWORD, flprotect : DWORD) -> LPVOID);
+windows_link::link!("kernel32.dll" "system" fn VirtualFree(lpaddress : LPVOID, dwsize : SIZE_T, dwfreetype : DWORD) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn VirtualProtect(lpaddress : LPVOID, dwsize : SIZE_T, flnewprotect : DWORD, lpfloldprotect : PDWORD) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn WriteFile(hfile : HANDLE, lpbuffer : LPCVOID, nnumberofbytestowrite : DWORD, lpnumberofbyteswritten : LPDWORD, lpoverlapped : LPOVERLAPPED) -> BOOL);
 #[repr(C, align(16))]
 #[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy)]
@@ -43,7 +43,7 @@ impl Default for ARM64_NT_CONTEXT_0 {
 }
 #[repr(C)]
 #[cfg(target_arch = "aarch64")]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct ARM64_NT_CONTEXT_0_0 {
     pub X0: DWORD64,
     pub X1: DWORD64,
@@ -92,11 +92,12 @@ impl Default for ARM64_NT_NEON128 {
     }
 }
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct ARM64_NT_NEON128_0 {
     pub Low: ULONGLONG,
     pub High: LONGLONG,
 }
+pub type BOOL = i32;
 pub type BYTE = u8;
 #[repr(C, packed(4))]
 #[cfg(target_arch = "x86")]
@@ -206,7 +207,7 @@ impl Default for CONTEXT_0 {
 }
 #[repr(C)]
 #[cfg(any(target_arch = "arm64ec", target_arch = "x86_64"))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct CONTEXT_0_0 {
     pub Header: [M128A; 2],
     pub Legacy: [M128A; 8],
@@ -236,8 +237,9 @@ impl Default for CONTEXT_0_0 {
 pub type DWORD = u32;
 pub type DWORD64 = u64;
 pub type DWORD_PTR = usize;
+pub const EXCEPTION_ACCESS_VIOLATION: NTSTATUS = 0xC0000005_u32 as _;
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct EXCEPTION_POINTERS {
     pub ExceptionRecord: PEXCEPTION_RECORD,
     pub ContextRecord: PCONTEXT,
@@ -248,7 +250,7 @@ impl Default for EXCEPTION_POINTERS {
     }
 }
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct EXCEPTION_RECORD {
     pub ExceptionCode: DWORD,
     pub ExceptionFlags: DWORD,
@@ -262,9 +264,10 @@ impl Default for EXCEPTION_RECORD {
         unsafe { core::mem::zeroed() }
     }
 }
+pub const EXCEPTION_STACK_OVERFLOW: NTSTATUS = 0xC00000FD_u32 as _;
 #[repr(C)]
 #[cfg(target_arch = "x86")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct FLOATING_SAVE_AREA {
     pub ControlWord: DWORD,
     pub StatusWord: DWORD,
@@ -291,13 +294,17 @@ pub type LPOVERLAPPED = *mut OVERLAPPED;
 pub type LPSYSTEM_INFO = *mut SYSTEM_INFO;
 pub type LPVOID = *mut core::ffi::c_void;
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct M128A {
     pub Low: ULONGLONG,
     pub High: LONGLONG,
 }
+pub const MEM_COMMIT: i32 = 4096;
+pub const MEM_RELEASE: i32 = 32768;
+pub const MEM_RESERVE: i32 = 8192;
 #[cfg(target_arch = "aarch64")]
 pub type NEON128 = ARM64_NT_NEON128;
+pub type NTSTATUS = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OVERLAPPED {
@@ -323,11 +330,14 @@ impl Default for OVERLAPPED_0 {
     }
 }
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct OVERLAPPED_0_0 {
     pub Offset: DWORD,
     pub OffsetHigh: DWORD,
 }
+pub const PAGE_GUARD: i32 = 256;
+pub const PAGE_READONLY: i32 = 2;
+pub const PAGE_READWRITE: i32 = 4;
 #[cfg(any(target_arch = "arm64ec", target_arch = "x86", target_arch = "x86_64"))]
 pub type PCONTEXT = *mut CONTEXT;
 #[cfg(target_arch = "aarch64")]
@@ -338,6 +348,7 @@ pub type PVECTORED_EXCEPTION_HANDLER =
     Option<unsafe extern "system" fn(exceptioninfo: *mut EXCEPTION_POINTERS) -> LONG>;
 pub type PVOID = *mut core::ffi::c_void;
 pub type SIZE_T = usize;
+pub const STD_ERROR_HANDLE: DWORD = 4294967284;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SYSTEM_INFO {
@@ -369,7 +380,7 @@ impl Default for SYSTEM_INFO_0 {
     }
 }
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct SYSTEM_INFO_0_0 {
     pub wProcessorArchitecture: WORD,
     pub wReserved: WORD,
@@ -386,7 +397,7 @@ pub type XMM_SAVE_AREA32 = XSAVE_FORMAT;
     target_arch = "arm64ec",
     target_arch = "x86_64"
 ))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct XSAVE_FORMAT {
     pub ControlWord: WORD,
     pub StatusWord: WORD,

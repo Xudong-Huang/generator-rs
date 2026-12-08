@@ -1,6 +1,3 @@
-use super::windows_bindings::{
-    AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_POINTERS,
-};
 // windows-bindgen 0.103 no longer re-exports the ARM64 context struct as `CONTEXT`.
 #[cfg(target_arch = "aarch64")]
 use super::windows_bindings::ARM64_NT_CONTEXT as CONTEXT;
@@ -8,12 +5,13 @@ use super::windows_bindings::ARM64_NT_CONTEXT as CONTEXT;
 use super::windows_bindings::CONTEXT;
 #[cfg(target_arch = "x86")]
 use crate::detail::seh_resume_trampoline;
-use crate::rt::{guard, Context, ContextStack};
-use std::sync::Once;
-use windows_sys::Win32::{
-    Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_STACK_OVERFLOW},
-    System::Console::STD_ERROR_HANDLE,
+use super::windows_bindings::{
+    AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_ACCESS_VIOLATION,
+    EXCEPTION_POINTERS, EXCEPTION_STACK_OVERFLOW, STD_ERROR_HANDLE,
 };
+use crate::rt::{guard, Context, ContextStack};
+
+use std::sync::Once;
 
 unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTERS) -> i32 {
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
