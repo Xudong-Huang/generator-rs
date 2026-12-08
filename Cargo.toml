@@ -19,8 +19,8 @@ nightly = []
 
 
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.100"
-windows-sys = { version = "0.61.2", features = [
+windows-core = "0.101"
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_Memory",
