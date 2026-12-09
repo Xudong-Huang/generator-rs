@@ -1,6 +1,12 @@
 use crate::detail::{align_down, mut_offset};
 use crate::stack::Stack;
 
+// Big-endian glibc targets use the ELFv1 ABI, while little-endian glibc and
+// musl targets use ELFv2; their function descriptors and entry-point
+// conventions differ, so each ABI gets its own assembly file.
+#[cfg(target_abi = "elfv1")]
+std::arch::global_asm!(include_str!("asm/asm_ppc64_elfv1.S"));
+#[cfg(not(target_abi = "elfv1"))]
 std::arch::global_asm!(include_str!("asm/asm_ppc64le_elf.S"));
 
 // first argument is task handle, second is thunk ptr
@@ -37,9 +43,23 @@ pub struct Registers {
     fp: [f64; 18],
 
     // all non-volatile vector registers (128Bit, 20-31)
-    vr: [u128; 12], // f128 is not stable on ppc64le in rust
+    vr: [u128; 12], // f128 is not stable on powerpc64 in rust
                     // and since these are never accessed in rust, just use u128
                     // to allocate the required memory.
+}
+
+// The address the context starts executing at. On ELFv2 a function pointer is
+// already the code entry. On ELFv1 it points to a function descriptor whose
+// first word is the entry point (the asm file defines that descriptor for
+// bootstrap_green_task).
+#[cfg(target_abi = "elfv1")]
+fn bootstrap_entry() -> usize {
+    unsafe { (bootstrap_green_task as *const () as *const usize).read() }
+}
+
+#[cfg(not(target_abi = "elfv1"))]
+fn bootstrap_entry() -> usize {
+    bootstrap_green_task as *const () as usize
 }
 
 // register indices:
@@ -52,7 +72,7 @@ const REG_R14: usize = 5; // used to pass parameters on initialisation
 const REG_R15: usize = 6; // used to pass parameters on initialistaion
 const REG_R16: usize = 7; // used to pass parameters on initialisation
 
-// size of the ELFv2 linkage area in words
+// size of the ELF linkage area in words (the same layout in ELFv1 and ELFv2)
 const LINKAGE_AREA: isize = 4;
 
 impl Registers {
@@ -81,7 +101,7 @@ pub fn initialize_call_frame(
     // stack grows towards lower addresses (downward)
     let end = stack.end();
     let sp = align_down(end);
-    // Leave room for the ELFv2 linkage area (back chain, CR, LR and TOC save
+    // Leave room for the ELF linkage area (back chain, CR, LR and TOC save
     // words). The entry function saves LR into `16(sp)`, which must not land
     // on the data stored right above the stack end.
     let sp = mut_offset(sp, -LINKAGE_AREA);
@@ -93,6 +113,7 @@ pub fn initialize_call_frame(
     regs.gpr[REG_R15] = arg2 as usize;
     regs.gpr[REG_R16] = fptr as usize;
 
-    regs.gpr[REG_LR] = bootstrap_green_task as *const () as usize;
-    regs.gpr[REG_GLOB_ENTRY] = bootstrap_green_task as *const () as usize;
+    let entry = bootstrap_entry();
+    regs.gpr[REG_LR] = entry;
+    regs.gpr[REG_GLOB_ENTRY] = entry;
 }

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Big-endian PowerPC support (issue #95): 32-bit `powerpc-unknown-linux-gnu`
+  and 64-bit `powerpc64-unknown-linux-gnu` (ELFv1) Linux targets, both covered
+  in CI alongside the existing little-endian `powerpc64le` support.
 - 32-bit Windows (`i686-pc-windows-msvc`) support, including CI coverage.
 - Dropping a suspended generator or coroutine now force-unwinds its body,
   running the destructors of all stack-local values before the stack is

@@ -63,6 +63,10 @@ cfg_select! {
     target_arch = "s390x" => {
         const INITIAL_FRAME_WORDS: usize = 160 / std::mem::size_of::<usize>();
     }
+    // back chain and the saved LR slot in the linkage area
+    target_arch = "powerpc" => {
+        const INITIAL_FRAME_WORDS: usize = 4;
+    }
     // back chain, CR, LR and TOC save words
     target_arch = "powerpc64" => {
         const INITIAL_FRAME_WORDS: usize = 4;
