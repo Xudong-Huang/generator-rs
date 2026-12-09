@@ -1,6 +1,37 @@
 //! # generator stack
 //!
+//! Each generator runs on its own mapped stack. The mapping is the requested
+//! size (rounded up to whole pages) plus one guard page at its low end; the
+//! guard page is made inaccessible (`PROT_NONE` on Unix, a read-only
+//! `PAGE_GUARD` page on Windows). [`Stack::begin`] is the first usable
+//! address above it, and the stack grows downwards from the mapping's high
+//! end towards that guard page.
 //!
+//! Values are bump-allocated from the high end by
+//! [`Stack::alloc_uninit_box`]. A private header (a stack handle and the
+//! bump offsets) sits immediately before each value, and blocks are freed in
+//! LIFO order, which restores the bump offset. [`Stack::end`] is the lowest
+//! address of the reserved blocks: the generator starts with its stack
+//! pointer there, so execution frames grow downwards *below* every block and
+//! never overwrite them. A [`Func`] block also keeps the initial-frame
+//! reserve free below itself.
+//!
+//! ```text
+//! high addresses
+//!   +-------------------------------------+
+//!   | block 1 (allocated first)           |
+//!   +-------------------------------------+
+//!   |               ...                   |
+//!   +-------------------------------------+
+//!   | block N (allocated last)            |
+//!   +-------------------------------------+
+//!   | sp = align_down(Stack::end())       |
+//!   | initial call frame and body frames  |  grow downwards
+//!   +-------------------------------------+
+//!   | guard page (inaccessible)           |
+//!   +-------------------------------------+
+//! low addresses
+//! ```
 
 use std::cell::Cell;
 use std::error::Error;

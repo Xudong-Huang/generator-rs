@@ -369,6 +369,33 @@ impl<A: Any> Gn<A> {
 }
 
 /// `GeneratorImpl`
+///
+/// Per-generator state, stored in the first block of the generator's stack
+/// (the `stack` module documents the general layout):
+///
+/// ```text
+/// high addresses
+///   +-------------------------------------+
+///   | GeneratorImpl (+ block header)      |  allocated first, freed last
+///   +-------------------------------------+
+///   | Context (+ block header)            |  allocated second
+///   +-------------------------------------+
+///   | Func, the erased closure            |  allocated by install_code
+///   +-------------------------------------+
+///   | sp = align_down(Stack::end())       |
+///   | initial call frame and body frames  |  grow downwards
+///   +-------------------------------------+
+///   | guard page                          |
+///   +-------------------------------------+
+/// low addresses
+/// ```
+///
+/// The context is in its own block so that the raw pointers stored in the
+/// context stack (including the self-pointer while the generator is
+/// suspended) are not covered by `&mut GeneratorImpl` borrows. Blocks are
+/// freed LIFO, and the functor block is allocated after the context block, so
+/// the fields are declared in that order: `f` (and its block) must drop
+/// before `context`.
 #[repr(C)]
 struct GeneratorImpl<'a, A, T> {
     // stack
@@ -379,18 +406,8 @@ struct GeneratorImpl<'a, A, T> {
     ret: Option<T>,
     // boxed functor
     f: Option<Func>,
-    // run time context, in its own block of this generator's stack
-    //
-    // It must not be embedded in `GeneratorImpl`: the stack link stores raw
-    // pointers to it (including a pointer to itself while the generator is
-    // suspended), and those are dereferenced while an `&mut GeneratorImpl`
-    // exists. Embedded, the pointers would alias that borrow under Stacked
-    // Borrows/Tree Borrows; a separate block of the same stack allocation
-    // gives them their own address range.
-    //
-    // Field order matters: blocks are freed LIFO, and the functor block
-    // (`f`) is allocated after the context block, so `f` must be dropped
-    // before `context`.
+    // run time context, in its own block of this generator's stack; see the
+    // struct docs for why it is not embedded and why field order matters
     context: StackBox<Context>,
     // phantom lifetime
     phantom: PhantomData<&'a T>,
