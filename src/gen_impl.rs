@@ -371,8 +371,6 @@ impl<A: Any> Gn<A> {
 /// `GeneratorImpl`
 #[repr(C)]
 struct GeneratorImpl<'a, A, T> {
-    // run time context
-    context: Context,
     // stack
     stack: Stack,
     // save the input
@@ -381,6 +379,19 @@ struct GeneratorImpl<'a, A, T> {
     ret: Option<T>,
     // boxed functor
     f: Option<Func>,
+    // run time context, in its own block of this generator's stack
+    //
+    // It must not be embedded in `GeneratorImpl`: the stack link stores raw
+    // pointers to it (including a pointer to itself while the generator is
+    // suspended), and those are dereferenced while an `&mut GeneratorImpl`
+    // exists. Embedded, the pointers would alias that borrow under Stacked
+    // Borrows/Tree Borrows; a separate block of the same stack allocation
+    // gives them their own address range.
+    //
+    // Field order matters: blocks are freed LIFO, and the functor block
+    // (`f`) is allocated after the context block, so `f` must be dropped
+    // before `context`.
+    context: StackBox<Context>,
     // phantom lifetime
     phantom: PhantomData<&'a T>,
     // `A` is an input to the erased closure (`Scope::get_yield` consumes it),
@@ -412,12 +423,28 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         // the box keeps the stack alive; the mapping is released with the
         // last `Stack` handle
         let stack_box = stack.alloc_uninit_box::<GeneratorImpl<'a, A, T>>();
+        // The context goes into a separate block of this same stack (see the
+        // field comment for why). It is allocated after the generator block
+        // because blocks are freed LIFO; the functor block that `install_code`
+        // allocates later is freed before it when `GeneratorImpl` drops.
+        let ctx_uninit = stack.alloc_uninit_box::<Context>();
+
+        let context = ctx_uninit.init(Context::new());
+        let context_ptr = context.as_ptr();
+        // SAFETY: `context_ptr` is this context's final address in the
+        // reserved block. The write goes through the raw pointer: a
+        // temporary `&mut` would be invalidated by this same store, and the
+        // stale tag would later be used through the context stack links.
+        unsafe {
+            (*context_ptr).parent = context_ptr;
+        }
+
         stack_box.init(GeneratorImpl {
-            para: None,
             stack,
+            para: None,
             ret: None,
             f: None,
-            context: Context::new(),
+            context,
             phantom: PhantomData,
             input: PhantomData,
         })
@@ -452,7 +479,12 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         // and allocating the new one can panic when it does not fit into the
         // stack. A caught panic must not leave the generator resumable with
         // stale registers.
-        self.context.parent = &mut self.context;
+        //
+        // Reset the off-stack marker to this context's own stable address.
+        // The value is taken from the context block's raw pointer; a
+        // temporary `&mut self.context` would be invalidated by this same
+        // write, leaving the stored tag dead.
+        self.context.parent = self.context.as_ptr();
         self.context._ref = REF_ACTIVE;
 
         let _ = self.f.take();
@@ -544,7 +576,7 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         let top = unsafe { &mut *self.context.parent };
 
         // save current generator context on stack
-        env.push_context(&mut self.context);
+        env.push_context(self.context.as_ptr());
 
         // swap to the generator
         RegContext::swap(cur, &top.regs);

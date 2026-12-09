@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself and be released without its destructors running.
 - The supported-platform list in the README is now a per-architecture table.
 
+### Fixed
+
+- Undefined behaviour in the context stack (issue #71): the thread-root
+  context and each generator `Context` now store their stack links with
+  valid provenance, and link operations no longer create overlapping
+  `&mut` references when the stack is empty. Each generator's `Context`
+  is placed in its own block of the generator's existing stack allocation
+  (not embedded in `GeneratorImpl`, and no extra heap allocation), so the
+  stack-link pointers do not alias `&mut GeneratorImpl`. The context-stack
+  operations are checked with Miri under both Stacked Borrows and Tree
+  Borrows.
+
 ## [0.8.13] - 2026-11-30
 
 ### Added

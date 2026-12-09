@@ -186,8 +186,16 @@ pub struct ContextStack {
 impl ContextStack {
     #[cold]
     fn init_root() -> *mut Context {
-        let root = Box::leak(Box::new(Context::new()));
-        root.parent = root; // init top to current
+        let root = Box::into_raw(Box::new(Context::new()));
+        // SAFETY: `root` was just allocated by `Box::into_raw`, so it is valid
+        // and uniquely owned here. Writing through the raw pointer (instead of
+        // through a `&mut` derived from it) keeps the provenance stored in
+        // `parent` valid: a write through the `&mut` would invalidate the
+        // raw-pointer tag taken from it, and `top()` would later retag from
+        // that dead tag.
+        unsafe {
+            (*root).parent = root; // init top to current
+        }
         ROOT_CONTEXT_P.set(root);
         // Touch the owner so its destructor is registered and frees `root` at
         // thread exit. If the owner was already destroyed (we're being called
@@ -228,10 +236,11 @@ impl ContextStack {
     /// get the top context
     #[inline]
     pub fn top(&self) -> &'static mut Context {
-        unsafe {
-            let root = &*self.root;
-            &mut *root.parent
-        }
+        // SAFETY: `self.root` points to the leaked thread root, whose
+        // `parent` is either the root itself or a live context. Both are
+        // stable allocations, and no other reference to the parent is held
+        // across this retag.
+        unsafe { &mut *(*self.root).parent }
     }
 
     /// get the coroutine context
@@ -244,23 +253,29 @@ impl ContextStack {
         inline
     )]
     pub fn co_ctx(&self) -> Option<&'static mut Context> {
+        // Walk the parent links as raw pointers: creating a `&mut` to the
+        // root just to compare or read `local_data` would alias `root.parent`
+        // when the stack is empty.
+        let mut ctx = unsafe { (*self.root).parent };
         cfg_select! {
             all(not(debug_assertions), any(windows, target_os = "macos")) => {
                 // Ensure the root pointer is valid before searching.
                 compiler_fence(Ordering::SeqCst);
                 // Prevent optimization issues when reading the top context.
-                let mut ctx = std::hint::black_box(self.top());
+                ctx = std::hint::black_box(ctx);
             }
-            _ => {
-                let mut ctx = self.top();
-            }
+            _ => {}
         }
 
         while !std::ptr::eq(ctx, self.root) {
-            if !ctx.local_data.is_null() {
-                return Some(ctx);
+            // SAFETY: every context on the parent chain is a live allocation
+            // held by the context stack or by a suspended generator.
+            if unsafe { !(*ctx).local_data.is_null() } {
+                // SAFETY: as above; the returned reference is the running
+                // coroutine context.
+                return Some(unsafe { &mut *ctx });
             }
-            ctx = unsafe { &mut *ctx.parent };
+            ctx = unsafe { (*ctx).parent };
         }
         // not find any coroutine
         None
@@ -269,35 +284,45 @@ impl ContextStack {
     /// push the context to the thread context list
     #[inline]
     pub fn push_context(&self, ctx: *mut Context) {
-        let root = unsafe { &mut *self.root };
-        let ctx = unsafe { &mut *ctx };
-        let top = unsafe { &mut *root.parent };
-        let new_top = ctx.parent;
+        // Link the nodes through raw pointers only. Taking `&mut` references
+        // to `self.root` and its parent would create two mutable references
+        // to the same context when the stack is empty (`root.parent == root`).
+        // SAFETY: `self.root` points to the thread root, `ctx` points to a
+        // live context owned by the pushing generator, and `root.parent` is
+        // the current top context.
+        unsafe {
+            let top = (*self.root).parent;
+            let new_top = (*ctx).parent;
 
-        // link top and new ctx
-        top.child = ctx;
-        ctx.parent = top;
+            // link top and new ctx
+            (*top).child = ctx;
+            (*ctx).parent = top;
 
-        // save the new top
-        root.parent = new_top;
+            // save the new top
+            (*self.root).parent = new_top;
+        }
     }
 
     /// pop the context from the thread context list and return it's parent context
     #[inline]
     pub fn pop_context(&self, ctx: *mut Context) -> &'static mut Context {
-        let root = unsafe { &mut *self.root };
-        let ctx = unsafe { &mut *ctx };
-        let parent = unsafe { &mut *ctx.parent };
+        // SAFETY: `self.root` points to the thread root, `ctx` is the
+        // currently running context, and `ctx.parent` is the context that
+        // resumed it. Raw pointers avoid overlapping mutable references when
+        // the parent is the root itself.
+        unsafe {
+            let parent = (*ctx).parent;
 
-        // save the old top in ctx's parent
-        ctx.parent = root.parent;
-        // unlink ctx and it's parent
-        parent.child = ptr::null_mut();
+            // save the old top in ctx's parent
+            (*ctx).parent = (*self.root).parent;
+            // unlink ctx and it's parent
+            (*parent).child = ptr::null_mut();
 
-        // save the new top
-        root.parent = parent;
+            // save the new top
+            (*self.root).parent = parent;
 
-        parent
+            &mut *parent
+        }
     }
 }
 
@@ -325,8 +350,9 @@ pub fn is_generator() -> bool {
         compiler_fence(Ordering::SeqCst);
     }
 
-    let root = unsafe { &mut *env.root };
-    !root.child.is_null()
+    // SAFETY: `env.root` points to the leaked thread root. Reading `child`
+    // through the raw pointer avoids creating an aliasing `&mut` to the root.
+    unsafe { !(*env.root).child.is_null() }
 }
 
 /// get the current context local data
@@ -396,12 +422,52 @@ pub mod guard {
 
 #[cfg(test)]
 mod test {
-    use super::is_generator;
+    use super::*;
+    use std::ptr;
 
     #[test]
     fn test_is_context() {
         // this is the root context
         assert!(!is_generator());
+    }
+
+    /// Exercise the stack link operations without switching stacks, so they
+    /// can also be checked under Miri (the real generator switch uses
+    /// assembly, which Miri cannot execute).
+    #[test]
+    fn test_context_stack_push_pop() {
+        let env = ContextStack::current();
+
+        // An off-stack context points its `parent` at itself; pushing it
+        // makes it the new top.
+        let ctx = Box::into_raw(Box::new(Context::new()));
+        unsafe {
+            (*ctx).parent = ctx;
+        }
+
+        env.push_context(ctx);
+        assert!(is_generator());
+        assert!(std::ptr::eq(env.top() as *const Context, ctx));
+
+        // A context without local data is not a coroutine context.
+        assert!(env.co_ctx().is_none());
+        unsafe {
+            (*ctx).local_data = ptr::dangling_mut::<u8>();
+        }
+        assert!(std::ptr::eq(
+            env.co_ctx().expect("coroutine context") as *const Context,
+            ctx
+        ));
+
+        let parent = env.pop_context(ctx);
+        assert!(std::ptr::eq(parent as *const Context, env.root));
+        assert!(!is_generator());
+
+        unsafe {
+            // Off-stack again: the self marker was restored.
+            assert!(std::ptr::eq((*ctx).parent, ctx));
+            drop(Box::from_raw(ctx));
+        }
     }
 
     #[test]
