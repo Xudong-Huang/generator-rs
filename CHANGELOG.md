@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- aarch64 and x86_64 Unix context switches now use inline asm with
+  `clobber_abi` by default, so the compiler spills only the registers that
+  are live at each switch instead of saving the whole callee-saved set in
+  assembly. Build with `--no-default-features` to keep the hand-written swap.
 - Updated `windows-core`/`windows-sys` to 0.101 and `windows-bindgen` to 0.103,
   regenerating the Windows bindings with the flat raw-pointer signatures; the
   aarch64 `CONTEXT` alias removed by the new bindings is now defined in the

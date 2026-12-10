@@ -25,22 +25,23 @@ bootstrap_green_task:
 .align 16
 swap_registers:
     mov [rdi + 0*8], rbx
-    mov [rdi + 1*8], rsp
-    mov [rdi + 2*8], rbp
+    mov [rdi + 1*8], rbp
+    mov rax, [rsp]         /* resume address, pushed by the call */
+    mov [rdi + 2*8], rax
+    lea rax, [rsp + 8]     /* stack pointer as it will be after the return */
+    mov [rdi + 3*8], rax
     mov [rdi + 4*8], r12
     mov [rdi + 5*8], r13
     mov [rdi + 6*8], r14
     mov [rdi + 7*8], r15
     mov rbx, [rsi + 0*8]
-    mov rsp, [rsi + 1*8]
-    mov rbp, [rsi + 2*8]
+    mov rbp, [rsi + 1*8]
     mov r12, [rsi + 4*8]
     mov r13, [rsi + 5*8]
     mov r14, [rsi + 6*8]
     mov r15, [rsi + 7*8]
-    pop rax
-    jmp rax
-
+    mov rsp, [rsi + 3*8]
+    jmp qword ptr [rsi + 2*8]
 .size swap_registers,.-swap_registers
 
 /* Mark that we don't need executable stack. */
