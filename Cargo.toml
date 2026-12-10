@@ -14,6 +14,9 @@ categories = ["data-structures", "algorithms"]
 exclude = [".gitignore", ".travis.yml", "appveyor.yml", "benches/**/*"]
 
 [features]
+# The inline-asm switch is faster, so it is enabled unless default features
+# are disabled (`default-features = false`).
+default = ["clobber_abi"]
 # Enables the nightly-only libtest benchmarks: cargo bench --features nightly
 nightly = []
 # Use inline asm with clobber_abi on aarch64 unix so the compiler spills only
