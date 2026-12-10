@@ -17,7 +17,7 @@ extern "C" {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     // We save the 10 callee-saved general purpose registers:
     //  0: r6
@@ -43,10 +43,6 @@ pub struct Registers {
 const LINKAGE_AREA: isize = (160 / std::mem::size_of::<usize>()) as isize;
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers { gpr: [0; 32] }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.gpr[SP] as *const usize;

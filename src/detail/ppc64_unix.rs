@@ -24,7 +24,7 @@ extern "C" {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[allow(improper_ctypes)]
 pub struct Registers {
     // array containing all non-volatile registers. in order:
@@ -76,14 +76,6 @@ const REG_R16: usize = 7; // used to pass parameters on initialisation
 const LINKAGE_AREA: isize = 4;
 
 impl Registers {
-    pub fn new() -> Self {
-        Self {
-            gpr: [0; 32],
-            fp: [0.0; 18],
-            vr: [0; 12],
-        }
-    }
-
     pub fn prefetch(&self) {
         unsafe {
             prefetch(&self.gpr[0]);

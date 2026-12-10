@@ -26,16 +26,12 @@ pub fn prefetch(data: *const usize) {
 // windows need to restore xmm6~xmm15, for most cases only use two xmm registers
 // so we use sysv64
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     pub(crate) gpr: [usize; 16],
 }
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers { gpr: [0; 16] }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.gpr[1] as *const usize;

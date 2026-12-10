@@ -40,7 +40,7 @@ extern "C" {
 /// stack before the switch and reloads it when the context resumes; the saved
 /// stack pointer keeps those slots alive.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     // x19 is LLVM's base pointer: it cannot be named as an asm clobber, so
     // both backends save and restore it by hand.
@@ -90,33 +90,6 @@ const _: () = assert!(std::mem::offset_of!(Registers, d15) == 168);
 const _: () = assert!(std::mem::size_of::<Registers>() == 176);
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers {
-            x19: 0,
-            fp: 0,
-            pc: 0,
-            sp: 0,
-            x20: 0,
-            x21: 0,
-            x22: 0,
-            x23: 0,
-            x24: 0,
-            x25: 0,
-            x26: 0,
-            x27: 0,
-            x28: 0,
-            _pad: 0,
-            d8: 0,
-            d9: 0,
-            d10: 0,
-            d11: 0,
-            d12: 0,
-            d13: 0,
-            d14: 0,
-            d15: 0,
-        }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.sp as *const usize;

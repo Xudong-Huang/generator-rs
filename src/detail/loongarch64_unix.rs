@@ -18,7 +18,7 @@ extern "C" {
 }
 
 #[repr(C, align(16))]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     // We save the 12 callee-saved registers:
     //  0: ra
@@ -46,10 +46,6 @@ pub struct Registers {
 }
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers { gpr: [0; 20] }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.gpr[1] as *const usize;
