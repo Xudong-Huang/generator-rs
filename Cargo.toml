@@ -16,6 +16,10 @@ exclude = [".gitignore", ".travis.yml", "appveyor.yml", "benches/**/*"]
 [features]
 # Enables the nightly-only libtest benchmarks: cargo bench --features nightly
 nightly = []
+# Use inline asm with clobber_abi on aarch64 unix so the compiler spills only
+# the registers that are live at each context switch instead of saving the
+# whole callee-saved set in assembly.
+clobber_abi = []
 
 
 [target.'cfg(windows)'.dependencies]
