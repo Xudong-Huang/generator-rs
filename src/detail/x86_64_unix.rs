@@ -24,16 +24,12 @@ extern "sysv64" {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     gpr: [usize; 8],
 }
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers { gpr: [0; 8] }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.gpr[1] as *const usize;

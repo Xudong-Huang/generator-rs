@@ -23,7 +23,7 @@ pub fn prefetch(data: *const usize) {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     // The order matches the loads and stores in asm/asm_x86_pe.S
     //  0: ebx
@@ -39,10 +39,6 @@ pub struct Registers {
 }
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers { gpr: [0; 9] }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.gpr[ESP] as *const usize;

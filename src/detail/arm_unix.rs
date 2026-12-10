@@ -17,7 +17,7 @@ extern "aapcs" {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Registers {
     // We save the 10 callee-saved registers:
     //  r4~r10(v1~v7), fp (r11), lr (r14), sp
@@ -27,10 +27,6 @@ pub struct Registers {
 }
 
 impl Registers {
-    pub fn new() -> Registers {
-        Registers { gpr: [0; 32] }
-    }
-
     #[inline]
     pub fn prefetch(&self) {
         let ptr = self.gpr[8 /* SP */] as *const usize;

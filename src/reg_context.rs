@@ -16,7 +16,7 @@ impl RegContext {
     /// context that can be resumed.
     pub fn empty() -> RegContext {
         RegContext {
-            regs: Registers::new(),
+            regs: Registers::default(),
         }
     }
 
@@ -73,7 +73,7 @@ impl RegContext {
     #[inline]
     #[cfg(test)]
     pub fn load(to_context: &RegContext) {
-        let mut cur = Registers::new();
+        let mut cur = Registers::default();
         let regs: &Registers = &to_context.regs;
 
         unsafe { swap_registers(&mut cur, regs) }
