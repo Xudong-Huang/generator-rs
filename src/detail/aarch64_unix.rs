@@ -25,11 +25,83 @@ pub extern "C" fn gen_init(a1: usize, a2: *mut usize) -> ! {
 extern "C" {
     pub fn bootstrap_green_task();
     pub fn prefetch(data: *const usize);
+    // Without the `clobber_abi` feature the switch is the hand-written
+    // routine in the .S file; with it, `swap_registers` is compiled inline.
+    #[cfg(not(feature = "clobber_abi"))]
+    pub fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers);
 }
+
+// Default implementation: `swap_registers` lives in the .S file and writes
+// the whole callee-saved register set to and from `Registers`.
+#[cfg(not(feature = "clobber_abi"))]
+#[repr(C)]
+#[derive(Debug)]
+pub struct Registers {
+    // We save the 13 callee-saved registers:
+    //  x19--x28, fp (x29), lr (x30), sp
+    // and the 8 callee-saved floating point registers:
+    //  d8--d15
+    gpr: [usize; 32],
+}
+
+#[cfg(not(feature = "clobber_abi"))]
+impl Registers {
+    pub fn new() -> Registers {
+        Registers { gpr: [0; 32] }
+    }
+
+    #[inline]
+    pub fn prefetch(&self) {
+        let ptr = self.gpr[12] as *const usize;
+        unsafe {
+            prefetch(ptr); // RSP
+            prefetch(ptr.add(8)); // RSP + 8
+        }
+    }
+}
+
+#[cfg(not(feature = "clobber_abi"))]
+pub fn initialize_call_frame(
+    regs: &mut Registers,
+    fptr: InitFn,
+    arg: usize,
+    arg2: *mut usize,
+    stack: &Stack,
+) {
+    // Callee-saved registers start at x19
+    #[expect(clippy::eq_op)]
+    const X19: usize = 19 - 19;
+    const X20: usize = 20 - 19;
+    const X21: usize = 21 - 19;
+
+    const FP: usize = 29 - 19;
+    const LR: usize = 30 - 19;
+    const SP: usize = 31 - 19;
+
+    let sp = align_down(stack.end());
+
+    // These registers are frobbed by bootstrap_green_task into the right
+    // location so we can invoke the "real init function", `fptr`.
+    regs.gpr[X19] = arg;
+    regs.gpr[X20] = arg2 as usize;
+    regs.gpr[X21] = fptr as usize;
+
+    // Aarch64 current stack frame pointer
+    regs.gpr[FP] = sp as usize;
+
+    regs.gpr[LR] = bootstrap_green_task as *const () as usize;
+
+    // setup the init stack
+    // this is prepared for the swap context
+    regs.gpr[SP] = sp as usize;
+}
+
+// `clobber_abi` implementation: compile the switch inline and let the
+// compiler decide which registers have to be spilled.
 
 /// Register state of a suspended context.
 ///
-/// Unlike the other backends, this does not store the whole callee-saved
+/// Unlike the default backend, this does not store the whole callee-saved
 /// register set. `swap_registers` declares x20--x28 and v8--v15 clobbered in
 /// its inline asm, so the compiler saves the incoming values of those
 /// callee-saved registers in its prologue and spills any live value to the
@@ -42,6 +114,7 @@ extern "C" {
 /// compiler it is clobbered, so each containing function saves and restores
 /// its own return address, while the `pc` field carries the address to
 /// continue at when the context is resumed.
+#[cfg(feature = "clobber_abi")]
 #[repr(C)]
 #[derive(Debug)]
 pub struct Registers {
@@ -60,13 +133,20 @@ pub struct Registers {
     x21: usize,
 }
 
+#[cfg(feature = "clobber_abi")]
 const _: () = assert!(std::mem::offset_of!(Registers, x19) == 0);
+#[cfg(feature = "clobber_abi")]
 const _: () = assert!(std::mem::offset_of!(Registers, fp) == 8);
+#[cfg(feature = "clobber_abi")]
 const _: () = assert!(std::mem::offset_of!(Registers, sp) == 16);
+#[cfg(feature = "clobber_abi")]
 const _: () = assert!(std::mem::offset_of!(Registers, pc) == 24);
+#[cfg(feature = "clobber_abi")]
 const _: () = assert!(std::mem::offset_of!(Registers, x20) == 32);
+#[cfg(feature = "clobber_abi")]
 const _: () = assert!(std::mem::offset_of!(Registers, x21) == 40);
 
+#[cfg(feature = "clobber_abi")]
 impl Registers {
     pub fn new() -> Registers {
         Registers {
@@ -100,6 +180,7 @@ impl Registers {
 ///
 /// `in_regs` must hold a previously saved or initialized register set, and
 /// `out_regs` and `in_regs` must not alias.
+#[cfg(feature = "clobber_abi")]
 #[inline(always)]
 pub unsafe fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers) {
     core::arch::asm!(
@@ -145,6 +226,7 @@ pub unsafe fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers
     );
 }
 
+#[cfg(feature = "clobber_abi")]
 pub fn initialize_call_frame(
     regs: &mut Registers,
     fptr: InitFn,
