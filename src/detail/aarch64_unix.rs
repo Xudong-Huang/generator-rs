@@ -126,87 +126,66 @@ pub fn initialize_call_frame(
     regs.sp = sp as usize;
 }
 
-/// Default implementation: `swap_registers` lives in the .S file and writes
-/// the whole callee-saved register set to and from `Registers`.
+// Default implementation: `swap_registers` lives in the .S file and writes
+// the whole callee-saved register set to and from `Registers`.
 #[cfg(not(feature = "clobber_abi"))]
-mod full {
-    use super::Registers;
-
-    extern "C" {
-        pub fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers);
-    }
+extern "C" {
+    pub fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers);
 }
 
-/// `clobber_abi` implementation: compile the switch inline and let the
-/// compiler decide which registers have to be spilled.
+/// Suspend the current context into `out_regs` and resume `in_regs`.
+///
+/// The compiler already knows which registers are caller-saved through
+/// `clobber_abi("C")`, and the remaining callee-saved registers are declared
+/// clobbers too, so values live in them are spilled to the current stack
+/// (which the saved `sp` preserves) instead of being written to the context.
+///
+/// # Safety
+///
+/// `in_regs` must hold a previously saved or initialized register set, and
+/// `out_regs` and `in_regs` must not alias.
 #[cfg(feature = "clobber_abi")]
-mod clobber_abi {
-    use super::Registers;
+#[inline(always)]
+pub unsafe fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers) {
+    core::arch::asm!(
+        // Save x19/x29, the resume address and the stack pointer.
+        "adr x3, 2f",
+        "stp x19, x29, [x0]",
+        "str x3, [x0, #16]",
+        "mov x3, sp",
+        "str x3, [x0, #24]",
 
-    /// Suspend the current context into `out_regs` and resume `in_regs`.
-    ///
-    /// The compiler already knows which registers are caller-saved through
-    /// `clobber_abi("C")`, and the remaining callee-saved registers are
-    /// declared clobbers too, so values live in them are spilled to the
-    /// current stack (which the saved `sp` preserves) instead of being
-    /// written to the context.
-    ///
-    /// # Safety
-    ///
-    /// `in_regs` must hold a previously saved or initialized register set, and
-    /// `out_regs` and `in_regs` must not alias.
-    #[inline(always)]
-    pub unsafe fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers) {
-        core::arch::asm!(
-            // Save x19/x29, the resume address and the stack pointer.
-            "adr x3, 2f",
-            "stp x19, x29, [x0]",
-            "str x3, [x0, #16]",
-            "mov x3, sp",
-            "str x3, [x0, #24]",
+        // Load the target context. x20/x21 carry the bootstrap arguments for
+        // a freshly initialized context; on later switches their stale values
+        // are harmless because both registers are declared clobbered below.
+        "ldp x19, x29, [x1]",
+        "ldr x20, [x1, #32]",
+        "ldr x21, [x1, #40]",
+        "ldr x3, [x1, #24]",
+        "mov sp, x3",
+        "ldr x3, [x1, #16]",
+        "br x3",
 
-            // Load the target context. x20/x21 carry the bootstrap arguments
-            // for a freshly initialized context; on later switches their
-            // stale values are harmless because both registers are declared
-            // clobbered below.
-            "ldp x19, x29, [x1]",
-            "ldr x20, [x1, #32]",
-            "ldr x21, [x1, #40]",
-            "ldr x3, [x1, #24]",
-            "mov sp, x3",
-            "ldr x3, [x1, #16]",
-            "br x3",
+        // Resuming this context lands here, with x19, x29 and sp restored.
+        "2:",
 
-            // Resuming this context lands here, with x19, x29 and sp restored.
-            "2:",
+        // x0 = out_regs, x1 = in_regs. The compiler may treat both as
+        // clobbered after the asm thanks to clobber_abi.
+        in("x0") out_regs,
+        in("x1") in_regs,
 
-            // x0 = out_regs, x1 = in_regs. The compiler may treat both as
-            // clobbered after the asm thanks to clobber_abi.
-            in("x0") out_regs,
-            in("x1") in_regs,
+        // Callee-saved registers that are not carried in the context. The
+        // compiler spills live values to the context's stack and reloads them
+        // when execution returns to `2:`. x19 and x29 are excluded because
+        // LLVM reserves them for its base/frame pointers.
+        lateout("x20") _, lateout("x21") _, lateout("x22") _, lateout("x23") _,
+        lateout("x24") _, lateout("x25") _, lateout("x26") _, lateout("x27") _,
+        lateout("x28") _,
+        lateout("v8") _, lateout("v9") _, lateout("v10") _, lateout("v11") _,
+        lateout("v12") _, lateout("v13") _, lateout("v14") _, lateout("v15") _,
 
-            // Callee-saved registers that are not carried in the context. The
-            // compiler spills live values to the context's stack and reloads
-            // them when execution returns to `2:`. x19 and x29 are excluded
-            // because LLVM reserves them for its base/frame pointers.
-            lateout("x20") _, lateout("x21") _, lateout("x22") _, lateout("x23") _,
-            lateout("x24") _, lateout("x25") _, lateout("x26") _, lateout("x27") _,
-            lateout("x28") _,
-            lateout("v8") _, lateout("v9") _, lateout("v10") _, lateout("v11") _,
-            lateout("v12") _, lateout("v13") _, lateout("v14") _, lateout("v15") _,
-
-            // x0--x17, x18 (where allocatable), x30 (lr), the caller-saved
-            // vector registers and the condition flags.
-            clobber_abi("C"),
-        );
-    }
-}
-
-cfg_select! {
-    feature = "clobber_abi" => {
-        pub use self::clobber_abi::swap_registers;
-    }
-    _ => {
-        pub use self::full::swap_registers;
-    }
+        // x0--x17, x18 (where allocatable), x30 (lr), the caller-saved vector
+        // registers and the condition flags.
+        clobber_abi("C"),
+    );
 }
