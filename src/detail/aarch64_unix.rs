@@ -27,74 +27,140 @@ extern "C" {
     pub fn prefetch(data: *const usize);
 }
 
+/// Register state shared by both aarch64 switch backends.
+///
+/// The first cache line holds everything either implementation needs on every
+/// switch: x19 (LLVM's base pointer), the frame pointer, the address to resume
+/// at, the stack pointer, and the x20/x21 bootstrap arguments used when a
+/// fresh context is resumed.
+///
+/// The default backend additionally stores the remaining callee-saved
+/// registers. The `clobber_abi` backend declares those clobbered in its inline
+/// asm instead, so the compiler spills any live value to the context's own
+/// stack before the switch and reloads it when the context resumes; the saved
+/// stack pointer keeps those slots alive.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Registers {
+    // x19 is LLVM's base pointer: it cannot be named as an asm clobber, so
+    // both backends save and restore it by hand.
+    x19: usize,
+    // frame pointer (x29)
+    fp: usize,
+    // x30/lr: address to jump to when the context is resumed
+    pc: usize,
+    // stack pointer
+    sp: usize,
+    // x20/x21 hold the arguments consumed by `bootstrap_green_task` when a
+    // fresh context is resumed; in the default backend they are also ordinary
+    // callee-saved registers.
+    x20: usize,
+    x21: usize,
+    // Remaining callee-saved registers, used by the default backend only.
+    x22: usize,
+    x23: usize,
+    x24: usize,
+    x25: usize,
+    x26: usize,
+    x27: usize,
+    x28: usize,
+    // keeps d8 16-byte aligned so the pairs below can use aligned stores
+    _pad: usize,
+    // low 64 bits of v8--v15
+    d8: usize,
+    d9: usize,
+    d10: usize,
+    d11: usize,
+    d12: usize,
+    d13: usize,
+    d14: usize,
+    d15: usize,
+}
+
+const _: () = assert!(std::mem::offset_of!(Registers, x19) == 0);
+const _: () = assert!(std::mem::offset_of!(Registers, fp) == 8);
+const _: () = assert!(std::mem::offset_of!(Registers, pc) == 16);
+const _: () = assert!(std::mem::offset_of!(Registers, sp) == 24);
+const _: () = assert!(std::mem::offset_of!(Registers, x20) == 32);
+const _: () = assert!(std::mem::offset_of!(Registers, x21) == 40);
+const _: () = assert!(std::mem::offset_of!(Registers, x22) == 48);
+const _: () = assert!(std::mem::offset_of!(Registers, x28) == 96);
+const _: () = assert!(std::mem::offset_of!(Registers, d8) == 112);
+const _: () = assert!(std::mem::offset_of!(Registers, d15) == 168);
+const _: () = assert!(std::mem::size_of::<Registers>() == 176);
+
+impl Registers {
+    pub fn new() -> Registers {
+        Registers {
+            x19: 0,
+            fp: 0,
+            pc: 0,
+            sp: 0,
+            x20: 0,
+            x21: 0,
+            x22: 0,
+            x23: 0,
+            x24: 0,
+            x25: 0,
+            x26: 0,
+            x27: 0,
+            x28: 0,
+            _pad: 0,
+            d8: 0,
+            d9: 0,
+            d10: 0,
+            d11: 0,
+            d12: 0,
+            d13: 0,
+            d14: 0,
+            d15: 0,
+        }
+    }
+
+    #[inline]
+    pub fn prefetch(&self) {
+        let ptr = self.sp as *const usize;
+        unsafe {
+            prefetch(ptr); // SP
+            prefetch(ptr.add(8)); // SP + 8
+        }
+    }
+}
+
+pub fn initialize_call_frame(
+    regs: &mut Registers,
+    fptr: InitFn,
+    arg: usize,
+    arg2: *mut usize,
+    stack: &Stack,
+) {
+    let sp = align_down(stack.end());
+
+    // bootstrap_green_task moves these into the C argument registers and
+    // jumps to the "real init function", `fptr`.
+    regs.x19 = arg;
+    regs.x20 = arg2 as usize;
+    regs.x21 = fptr as usize;
+
+    // Aarch64 current stack frame pointer
+    regs.fp = sp as usize;
+
+    // the default backend loads this slot into x30 and returns through it
+    regs.pc = bootstrap_green_task as *const () as usize;
+
+    // setup the init stack
+    // this is prepared for the swap context
+    regs.sp = sp as usize;
+}
+
 /// Default implementation: `swap_registers` lives in the .S file and writes
 /// the whole callee-saved register set to and from `Registers`.
 #[cfg(not(feature = "clobber_abi"))]
 mod full {
-    use super::{align_down, bootstrap_green_task, prefetch, InitFn, Stack};
+    use super::Registers;
 
     extern "C" {
         pub fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers);
-    }
-
-    #[repr(C)]
-    #[derive(Debug)]
-    pub struct Registers {
-        // We save the 13 callee-saved registers:
-        //  x19--x28, fp (x29), lr (x30), sp
-        // and the 8 callee-saved floating point registers:
-        //  d8--d15
-        gpr: [usize; 32],
-    }
-
-    impl Registers {
-        pub fn new() -> Registers {
-            Registers { gpr: [0; 32] }
-        }
-
-        #[inline]
-        pub fn prefetch(&self) {
-            let ptr = self.gpr[12] as *const usize;
-            unsafe {
-                prefetch(ptr); // RSP
-                prefetch(ptr.add(8)); // RSP + 8
-            }
-        }
-    }
-
-    pub fn initialize_call_frame(
-        regs: &mut Registers,
-        fptr: InitFn,
-        arg: usize,
-        arg2: *mut usize,
-        stack: &Stack,
-    ) {
-        // Callee-saved registers start at x19
-        #[expect(clippy::eq_op)]
-        const X19: usize = 19 - 19;
-        const X20: usize = 20 - 19;
-        const X21: usize = 21 - 19;
-
-        const FP: usize = 29 - 19;
-        const LR: usize = 30 - 19;
-        const SP: usize = 31 - 19;
-
-        let sp = align_down(stack.end());
-
-        // These registers are frobbed by bootstrap_green_task into the right
-        // location so we can invoke the "real init function", `fptr`.
-        regs.gpr[X19] = arg;
-        regs.gpr[X20] = arg2 as usize;
-        regs.gpr[X21] = fptr as usize;
-
-        // Aarch64 current stack frame pointer
-        regs.gpr[FP] = sp as usize;
-
-        regs.gpr[LR] = bootstrap_green_task as *const () as usize;
-
-        // setup the init stack
-        // this is prepared for the swap context
-        regs.gpr[SP] = sp as usize;
     }
 }
 
@@ -102,70 +168,7 @@ mod full {
 /// compiler decide which registers have to be spilled.
 #[cfg(feature = "clobber_abi")]
 mod clobber_abi {
-    use super::{align_down, bootstrap_green_task, prefetch, InitFn, Stack};
-
-    /// Register state of a suspended context.
-    ///
-    /// Unlike the default backend, this does not store the whole callee-saved
-    /// register set. `swap_registers` declares x20--x28 and v8--v15 clobbered
-    /// in its inline asm, so the compiler saves the incoming values of those
-    /// callee-saved registers in its prologue and spills any live value to the
-    /// context's own stack before the switch; the saved stack pointer keeps
-    /// those slots alive and the compiler reloads them when the context
-    /// resumes. Only the registers LLVM reserves for its own use (x19 and
-    /// x29), the stack pointer and the resume address have to be moved through
-    /// `Registers`.
-    ///
-    /// The link register (x30) is also not stored: `clobber_abi("C")` tells
-    /// the compiler it is clobbered, so each containing function saves and
-    /// restores its own return address, while the `pc` field carries the
-    /// address to continue at when the context is resumed.
-    #[repr(C)]
-    #[derive(Debug)]
-    pub struct Registers {
-        // x19 is LLVM's base pointer: it cannot be named as an asm clobber, so
-        // `swap_registers` saves and restores it by hand.
-        x19: usize,
-        // frame pointer (x29)
-        fp: usize,
-        // stack pointer
-        sp: usize,
-        // address to jump to when the context is resumed
-        pc: usize,
-        // x20/x21 hold the arguments consumed by `bootstrap_green_task` when
-        // the context is first resumed; they are not saved on later switches.
-        x20: usize,
-        x21: usize,
-    }
-
-    const _: () = assert!(std::mem::offset_of!(Registers, x19) == 0);
-    const _: () = assert!(std::mem::offset_of!(Registers, fp) == 8);
-    const _: () = assert!(std::mem::offset_of!(Registers, sp) == 16);
-    const _: () = assert!(std::mem::offset_of!(Registers, pc) == 24);
-    const _: () = assert!(std::mem::offset_of!(Registers, x20) == 32);
-    const _: () = assert!(std::mem::offset_of!(Registers, x21) == 40);
-
-    impl Registers {
-        pub fn new() -> Registers {
-            Registers {
-                x19: 0,
-                fp: 0,
-                sp: 0,
-                pc: 0,
-                x20: 0,
-                x21: 0,
-            }
-        }
-
-        #[inline]
-        pub fn prefetch(&self) {
-            let ptr = self.sp as *const usize;
-            unsafe {
-                prefetch(ptr); // SP
-                prefetch(ptr.add(8)); // SP + 8
-            }
-        }
-    }
+    use super::Registers;
 
     /// Suspend the current context into `out_regs` and resume `in_regs`.
     ///
@@ -185,9 +188,9 @@ mod clobber_abi {
             // Save x19/x29, the resume address and the stack pointer.
             "adr x3, 2f",
             "stp x19, x29, [x0]",
-            "str x3, [x0, #24]",
-            "mov x3, sp",
             "str x3, [x0, #16]",
+            "mov x3, sp",
+            "str x3, [x0, #24]",
 
             // Load the target context. x20/x21 carry the bootstrap arguments
             // for a freshly initialized context; on later switches their
@@ -196,9 +199,9 @@ mod clobber_abi {
             "ldp x19, x29, [x1]",
             "ldr x20, [x1, #32]",
             "ldr x21, [x1, #40]",
-            "ldr x3, [x1, #16]",
-            "mov sp, x3",
             "ldr x3, [x1, #24]",
+            "mov sp, x3",
+            "ldr x3, [x1, #16]",
             "br x3",
 
             // Resuming this context lands here, with x19, x29 and sp restored.
@@ -224,38 +227,13 @@ mod clobber_abi {
             clobber_abi("C"),
         );
     }
-
-    pub fn initialize_call_frame(
-        regs: &mut Registers,
-        fptr: InitFn,
-        arg: usize,
-        arg2: *mut usize,
-        stack: &Stack,
-    ) {
-        let sp = align_down(stack.end());
-
-        // bootstrap_green_task moves these into the C argument registers and
-        // jumps to the "real init function", `fptr`.
-        regs.x19 = arg;
-        regs.x20 = arg2 as usize;
-        regs.x21 = fptr as usize;
-
-        // Aarch64 current stack frame pointer
-        regs.fp = sp as usize;
-
-        regs.pc = bootstrap_green_task as *const () as usize;
-
-        // setup the init stack
-        // this is prepared for the swap context
-        regs.sp = sp as usize;
-    }
 }
 
 cfg_select! {
     feature = "clobber_abi" => {
-        pub use self::clobber_abi::{initialize_call_frame, swap_registers, Registers};
+        pub use self::clobber_abi::swap_registers;
     }
     _ => {
-        pub use self::full::{initialize_call_frame, swap_registers, Registers};
+        pub use self::full::swap_registers;
     }
 }
