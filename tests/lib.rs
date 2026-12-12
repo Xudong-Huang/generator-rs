@@ -795,6 +795,32 @@ fn test_nested_stack_overflow() {
     ));
 }
 
+// Not run on macOS x86_64: the handler still leaves the alternate signal
+// stack by switching context there.
+#[cfg(all(
+    not(target_os = "fuchsia"),
+    not(windows),
+    not(all(target_os = "macos", target_arch = "x86_64"))
+))]
+#[test]
+fn test_repeated_stack_overflow_on_one_thread() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    // Each overflow is handled on the thread's alternate signal stack. The
+    // handler must leave that stack in a way the kernel notices, or a later
+    // overflow on this thread cannot be delivered: on macOS the process was
+    // killed with SIGILL by the second one.
+    for _ in 0..3 {
+        let mut g = Gn::new_scoped(|_s: Scope<(), usize>| overflow_stack(0));
+
+        let result = catch_unwind(AssertUnwindSafe(|| g.next()));
+        assert!(matches!(
+            result.map_err(|err| *err.downcast::<Error>().unwrap()),
+            Err(Error::StackErr)
+        ));
+    }
+}
+
 #[cfg(all(not(target_os = "fuchsia"), not(windows)))]
 #[test]
 fn test_caught_stack_overflow_drops_cleanly() {
