@@ -87,14 +87,73 @@ unsafe extern "C" fn signal_handler(
     );
 
     let context = ContextStack::current().top();
+    // An overflow that was already reported for this stack can only come from
+    // the trampoline below: do not send it there a second time.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let first_overflow = !context.overflowed;
     context.err = Some(Box::new(crate::Error::StackErr));
     context.overflowed = true;
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if first_overflow && return_to_trampoline(ctx, &stack_guard) {
+        return;
+    }
 
     let mut sigset: libc::sigset_t = mem::zeroed();
     libc::sigemptyset(&mut sigset);
     libc::sigaddset(&mut sigset, signum);
     libc::sigprocmask(libc::SIG_UNBLOCK, &sigset, null_mut());
 
+    yield_now();
+
+    std::process::abort();
+}
+
+/// How much of the overflowed stack the trampoline may use, at most.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const TRAMPOLINE_STACK_SIZE: usize = 16 * 1024;
+
+/// Make the signal handler return into [`overflow_trampoline`] instead of
+/// yielding out of the generator from inside the handler.
+///
+/// The handler runs on the thread's alternate signal stack (`SA_ONSTACK`).
+/// macOS records that in a per-thread flag which is only cleared when the
+/// handler returns. Leaving the handler by switching context keeps the flag
+/// set, and the next signal on that thread is then delivered on whatever
+/// stack is current. For a second stack overflow that is the exhausted
+/// generator stack: the signal frame cannot be written and the process is
+/// killed with `SIGILL`.
+///
+/// So the handler returns normally, with the interrupted context rewritten
+/// to continue in the trampoline. The trampoline runs on the lower part of
+/// the overflowed stack, whose frames are abandoned anyway; the generator's
+/// own state sits at the top of the stack and is not touched.
+///
+/// Returns `false`, changing nothing, if the context cannot be rewritten.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+unsafe fn return_to_trampoline(ctx: *mut libc::c_void, stack_guard: &guard::Guard) -> bool {
+    let ucontext = ctx as *mut libc::ucontext_t;
+    if ucontext.is_null() || (*ucontext).uc_mcontext.is_null() {
+        return false;
+    }
+
+    // `stack_guard` is the guard page followed by the usable stack
+    let bottom = stack_guard.start + crate::stack::sys::page_size();
+    let size = stack_guard.end.saturating_sub(bottom);
+    let sp = (bottom + (size / 2).min(TRAMPOLINE_STACK_SIZE)) & !0xf;
+
+    let state = &mut (*(*ucontext).uc_mcontext).__ss;
+    state.__sp = sp as u64;
+    state.__pc = overflow_trampoline as *const () as usize as u64;
+    state.__fp = 0;
+    state.__lr = 0;
+    true
+}
+
+/// Where a generator that overflowed its stack continues after the signal
+/// handler has returned: yield to the parent and never come back.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+extern "C" fn overflow_trampoline() -> ! {
     yield_now();
 
     std::process::abort();
