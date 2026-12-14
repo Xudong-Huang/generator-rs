@@ -9,20 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `clobber_abi` Cargo feature, enabled by default: aarch64 Unix context
-  switches now use inline assembly that saves only `x19`/`x29`, the resume
-  address, and the stack pointer in the context and declares the remaining
-  callee-saved registers clobbered, so the compiler spills only the values
-  live at each switch instead of saving the whole register set. The inline-asm
-  switch benchmarks faster than the hand-written full-register swap, which
-  remains available with `--no-default-features` (or `default-features = false`
-  when depending on the crate).
+- `clobber_abi` Cargo feature, enabled by default: aarch64 and x86_64 Unix
+  context switches now use inline assembly that saves only `x19`/`x29`
+  (aarch64) or `rbx`/`rbp` (x86_64), the resume address, and the stack pointer
+  in the context and declares the remaining callee-saved registers clobbered,
+  so the compiler spills only the values live at each switch instead of
+  saving the whole register set. The inline-asm switch benchmarks faster than
+  the hand-written full-register swap, which remains available with
+  `--no-default-features` (or `default-features = false` when depending on the
+  crate).
 
 ### Changed
 
-- The aarch64 switch backends now share a single register-context layout, and
-  register contexts derive `Default` on every architecture. This is internal
-  refactoring with no behavior or API changes.
+- The aarch64 and x86_64 Unix switch backends now each share a single
+  register-context layout, and register contexts derive `Default` on every
+  architecture. This is internal refactoring with no behavior or API changes.
 
 ### Fixed
 
@@ -48,10 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- aarch64 and x86_64 Unix context switches now use inline asm with
-  `clobber_abi` by default, so the compiler spills only the registers that
-  are live at each switch instead of saving the whole callee-saved set in
-  assembly. Build with `--no-default-features` to keep the hand-written swap.
 - Updated `windows-core`/`windows-sys` to 0.101 and `windows-bindgen` to 0.103,
   regenerating the Windows bindings with the flat raw-pointer signatures; the
   aarch64 `CONTEXT` alias removed by the new bindings is now defined in the
