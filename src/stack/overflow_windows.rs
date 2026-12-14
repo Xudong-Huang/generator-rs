@@ -86,20 +86,19 @@ pub fn init_once() {
 
 #[cfg(target_arch = "x86_64")]
 unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
-    let [rbx, rsp, rbp, _, r12, r13, r14, r15, _, _, _, stack_base, stack_limit, dealloc_stack, ..] =
-        parent.regs.regs.gpr;
+    // Both switch backends save the address to resume at (the instruction
+    // after the context switch) and the stack pointer at suspend time, so the
+    // parent can be resumed exactly where it was interrupted.
+    let regs = &parent.regs.regs;
 
-    let rip = *(rsp as *const usize);
-    let rsp = rsp + std::mem::size_of::<usize>();
-
-    context.Rbx = rbx as u64;
-    context.Rsp = rsp as u64;
-    context.Rbp = rbp as u64;
-    context.R12 = r12 as u64;
-    context.R13 = r13 as u64;
-    context.R14 = r14 as u64;
-    context.R15 = r15 as u64;
-    context.Rip = rip as u64;
+    context.Rbx = regs.rbx as u64;
+    context.Rsp = regs.sp as u64;
+    context.Rbp = regs.rbp as u64;
+    context.R12 = regs.r12 as u64;
+    context.R13 = regs.r13 as u64;
+    context.R14 = regs.r14 as u64;
+    context.R15 = regs.r15 as u64;
+    context.Rip = regs.pc as u64;
 
     let teb: usize;
 
@@ -110,9 +109,9 @@ unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
         );
     }
 
-    *((teb + 0x08) as *mut usize) = stack_base;
-    *((teb + 0x10) as *mut usize) = stack_limit;
-    *((teb + 0x1478) as *mut usize) = dealloc_stack;
+    *((teb + 0x08) as *mut usize) = regs.stack_base;
+    *((teb + 0x10) as *mut usize) = regs.stack_limit;
+    *((teb + 0x1478) as *mut usize) = regs.dealloc_stack;
 }
 
 #[cfg(target_arch = "x86")]

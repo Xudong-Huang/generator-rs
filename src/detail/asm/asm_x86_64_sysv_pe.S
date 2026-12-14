@@ -30,6 +30,19 @@ bootstrap_green_task:
 .section .drectve
 .ascii " -export:\"bootstrap_green_task\""
 
+/* Register layout matches Registers in x86_64_windows.rs:
+ *   0*8: rbx
+ *   1*8: rbp
+ *   2*8: pc (resume address)
+ *   3*8: sp
+ *   4*8: r12
+ *   5*8: r13
+ *   6*8: r14
+ *   7*8: r15
+ *   8*8: TEB StackBase
+ *   9*8: TEB StackLimit
+ *  10*8: TEB DeallocationStack
+ */
 .text
 .p2align 4,,15
 .globl	swap_registers
@@ -37,55 +50,45 @@ bootstrap_green_task:
 .seh_proc	swap_registers
 swap_registers:
 .seh_endprologue
+    /* save rbx/rbp and the remaining callee-saved registers, the resume
+     * address and the stack pointer */
     mov [rdi + 0*8], rbx
-    mov [rdi + 1*8], rsp
-    mov [rdi + 2*8], rbp
+    mov [rdi + 1*8], rbp
+    mov rax, [rsp]         /* return address pushed by the call */
+    mov [rdi + 2*8], rax
+    lea rax, [rsp + 8]     /* stack pointer as it will be after the return */
+    mov [rdi + 3*8], rax
     mov [rdi + 4*8], r12
     mov [rdi + 5*8], r13
     mov [rdi + 6*8], r14
     mov [rdi + 7*8], r15
+
+    /* save the current stack bookkeeping fields from the TEB */
+    mov r10, gs:[0x30]
+    mov rax, [r10 + 0x08]
+    mov [rdi + 8*8], rax
+    mov rax, [r10 + 0x10]
+    mov [rdi + 9*8], rax
+    mov rax, [r10 + 0x1478]
+    mov [rdi + 10*8], rax
+
+    /* install the target context's stack bookkeeping in the TEB */
+    mov rax, [rsi + 8*8]
+    mov [r10 + 0x08], rax
+    mov rax, [rsi + 9*8]
+    mov [r10 + 0x10], rax
+    mov rax, [rsi + 10*8]
+    mov [r10 + 0x1478], rax
+
+    /* load the target context */
     mov rbx, [rsi + 0*8]
-    mov rsp, [rsi + 1*8]
-    mov rbp, [rsi + 2*8]
+    mov rbp, [rsi + 1*8]
     mov r12, [rsi + 4*8]
     mov r13, [rsi + 5*8]
     mov r14, [rsi + 6*8]
     mov r15, [rsi + 7*8]
-
-    /* load NT_TIB */
-    mov r10, gs:[0x30]
-    /* save current stack base */
-    mov rax, [r10 + 0x08]
-    mov [rdi + 11*8], rax
-    /* save current stack limit */
-    mov rax,  [r10 + 0x10]
-    mov [rdi + 12*8], rax
-    /* save current deallocation stack */
-    mov rax, [r10 + 0x1478]
-    mov [rdi + 13*8], rax
-    /* save fiber local storage */
-    /* movq  0x18(%r10), %rax */
-    /* mov  %rax, (14*8)(%rcx) */
-
-    /* mov %rcx, (3*8)(%rcx) */
-
-    /* restore fiber local storage */
-    /* mov (14*8)(%rdx), %rax */
-    /* movq  %rax, 0x18(%r10) */
-    /* restore deallocation stack */
-    mov rax, [rsi + 13*8]
-    mov [r10 + 0x1478], rax
-    /* restore stack limit */
-    mov rax, [rsi + 12*8]
-    mov [r10 + 0x10], rax
-    /* restore stack base */
-    mov rax, [rsi + 11*8]
-    mov [r10 + 0x08], rax
-
-    /* mov (3*8)(%rdx), %rcx */
-
-    pop rax
-    jmp rax
+    mov rsp, [rsi + 3*8]
+    jmp qword ptr [rsi + 2*8]
 .seh_endproc
 
 .section .drectve
