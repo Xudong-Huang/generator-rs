@@ -17,9 +17,10 @@ extern "aapcs" {
 
 /// Register state shared by both ARM switch backends.
 ///
-/// The first ten slots hold everything either implementation needs on every
-/// switch, in the order written by asm/asm_arm_aapcs_elf.S: r4--r11 (the
-/// callee-saved general registers), sp, and lr (the address to resume at).
+/// The first ten fields hold everything either implementation needs on every
+/// switch, in the order written by asm/asm_arm_aapcs_elf.S: r4--r10 and fp
+/// (r11), the callee-saved general registers, sp, and pc (the lr slot holding
+/// the address to resume at).
 ///
 /// The default backend additionally stores the callee-saved floating point
 /// registers s16--s31. The `clobber_abi` backend declares those, and the
@@ -36,25 +37,58 @@ extern "aapcs" {
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct Registers {
-    //  0: r4,  1: r5,  2: r6,  3: r7,  4: r8,  5: r9,  6: r10,
-    //  7: fp (r11),  8: sp,  9: lr (resume address),
-    // 10..26: s16--s31 (default backend only), 26..32: padding
-    gpr: [usize; 32],
+    // r4/r5/r6 hold the arguments consumed by `bootstrap_green_task` when a
+    // fresh context is resumed; in the default backend they are also ordinary
+    // callee-saved registers.
+    r4: usize,
+    r5: usize,
+    r6: usize,
+    // Remaining callee-saved general registers.
+    r7: usize,
+    r8: usize,
+    r9: usize,
+    r10: usize,
+    // frame pointer (r11)
+    fp: usize,
+    // stack pointer
+    sp: usize,
+    // lr slot: address to resume at, or the bootstrap trampoline
+    pc: usize,
+    // Callee-saved floating point registers, used by the default backend only.
+    s16: usize,
+    s17: usize,
+    s18: usize,
+    s19: usize,
+    s20: usize,
+    s21: usize,
+    s22: usize,
+    s23: usize,
+    s24: usize,
+    s25: usize,
+    s26: usize,
+    s27: usize,
+    s28: usize,
+    s29: usize,
+    s30: usize,
+    s31: usize,
 }
 
-// Indices into `Registers::gpr`. The order is shared with the hand-written
-// swap in asm/asm_arm_aapcs_elf.S.
-const R4: usize = 0;
-const R5: usize = 1;
-const R6: usize = 2;
-const FP: usize = 7; // r11, the ARM-mode frame pointer
-const SP: usize = 8;
-const PC: usize = 9; // lr slot: resume address or bootstrap trampoline
+const _: () = assert!(std::mem::offset_of!(Registers, r4) == 0);
+const _: () = assert!(std::mem::offset_of!(Registers, r5) == 4);
+const _: () = assert!(std::mem::offset_of!(Registers, r6) == 8);
+const _: () = assert!(std::mem::offset_of!(Registers, r7) == 12);
+const _: () = assert!(std::mem::offset_of!(Registers, r10) == 24);
+const _: () = assert!(std::mem::offset_of!(Registers, fp) == 28);
+const _: () = assert!(std::mem::offset_of!(Registers, sp) == 32);
+const _: () = assert!(std::mem::offset_of!(Registers, pc) == 36);
+const _: () = assert!(std::mem::offset_of!(Registers, s16) == 40);
+const _: () = assert!(std::mem::offset_of!(Registers, s31) == 100);
+const _: () = assert!(std::mem::size_of::<Registers>() == 104);
 
 impl Registers {
     #[inline]
     pub fn prefetch(&self) {
-        let ptr = self.gpr[SP] as *const usize;
+        let ptr = self.sp as *const usize;
         unsafe {
             prefetch(ptr); // SP
             prefetch(ptr.add(1)); // SP + 4
@@ -73,19 +107,19 @@ pub fn initialize_call_frame(
 
     // These registers are frobbed by bootstrap_green_task into the right
     // location so we can invoke the "real init function", `fptr`.
-    regs.gpr[R4] = arg;
-    regs.gpr[R5] = arg2 as usize;
-    regs.gpr[R6] = fptr as usize;
+    regs.r4 = arg;
+    regs.r5 = arg2 as usize;
+    regs.r6 = fptr as usize;
 
     // arm current stack frame pointer
-    regs.gpr[FP] = sp as usize;
+    regs.fp = sp as usize;
 
     // bootstrap_green_task branches here through r6
-    regs.gpr[PC] = bootstrap_green_task as *const () as usize;
+    regs.pc = bootstrap_green_task as *const () as usize;
 
     // setup the init stack
     // this is prepared for the swap context
-    regs.gpr[SP] = sp as usize;
+    regs.sp = sp as usize;
 }
 
 // Default implementation: `swap_registers` lives in the .S file and writes
