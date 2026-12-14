@@ -9,15 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `clobber_abi` Cargo feature, enabled by default: aarch64, x86/x86_64 Unix
-  and x86/x86_64 Windows context switches now use inline assembly that saves
-  only `x19`/`x29` (aarch64), `rbx`/`rbp` (x86_64) or `esi`/`ebp` (x86), the
-  resume address, and the stack pointer in the context (the Windows switch
-  also swaps the TEB stack bookkeeping fields, as the hand-written backend
-  does) and declares the remaining callee-saved registers clobbered, so the
-  compiler spills only the values live at each switch instead of saving the
-  whole register set. The inline-asm switch benchmarks faster than the
-  hand-written full-register swap, which remains available with
+- `clobber_abi` Cargo feature, enabled by default: aarch64, armv7, x86/x86_64
+  Unix and x86/x86_64 Windows context switches now use inline assembly that
+  saves only `x19`/`x29` (aarch64), `r6`/`r7`/`r11` (armv7), `rbx`/`rbp`
+  (x86_64) or `esi`/`ebp` (x86), the resume address, and the stack pointer in
+  the context (the Windows switch also swaps the TEB stack bookkeeping
+  fields, as the hand-written backend does) and declares the remaining
+  callee-saved registers clobbered, so the compiler spills only the values
+  live at each switch instead of saving the whole register set. On armv7 the
+  C caller-saved registers are declared explicitly, because
+  `clobber_abi("C")` also lists d16--d31, which the vfp3d16 armv7 Linux and
+  Android targets do not have. The inline-asm switch benchmarks faster than
+  the hand-written full-register swap, which remains available with
   `--no-default-features` (or `default-features = false` when depending on
   the crate).
 
