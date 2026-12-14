@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A second stack overflow on one thread no longer kills the process with
+  `SIGILL` on macOS (aarch64). The overflow handler left the alternate signal
+  stack by switching context, so macOS still considered the thread to be on
+  it and could not deliver the next overflow. The handler now returns into a
+  trampoline that yields out of the generator.
+
 ## [0.8.14] - 2026-12-14
 
 ### Added
@@ -41,11 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stack-link pointers do not alias `&mut GeneratorImpl`. The context-stack
   operations are checked with Miri under both Stacked Borrows and Tree
   Borrows.
-- A second stack overflow on one thread no longer kills the process with
-  `SIGILL` on macOS (aarch64). The overflow handler left the alternate signal
-  stack by switching context, so macOS still considered the thread to be on
-  it and could not deliver the next overflow. The handler now returns into a
-  trampoline that yields out of the generator.
 
 ## [0.8.13] - 2026-11-30
 
