@@ -9,19 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `clobber_abi` Cargo feature, enabled by default: aarch64 and x86_64 Unix
-  context switches now use inline assembly that saves only `x19`/`x29`
-  (aarch64) or `rbx`/`rbp` (x86_64), the resume address, and the stack pointer
-  in the context and declares the remaining callee-saved registers clobbered,
-  so the compiler spills only the values live at each switch instead of
-  saving the whole register set. The inline-asm switch benchmarks faster than
-  the hand-written full-register swap, which remains available with
-  `--no-default-features` (or `default-features = false` when depending on the
-  crate).
+- `clobber_abi` Cargo feature, enabled by default: aarch64 and x86/x86_64
+  Unix context switches now use inline assembly that saves only `x19`/`x29`
+  (aarch64), `rbx`/`rbp` (x86_64) or `esi`/`ebp` (x86), the resume address,
+  and the stack pointer in the context and declares the remaining
+  callee-saved registers clobbered, so the compiler spills only the values
+  live at each switch instead of saving the whole register set. The
+  inline-asm switch benchmarks faster than the hand-written full-register
+  swap, which remains available with `--no-default-features` (or
+  `default-features = false` when depending on the crate).
 
 ### Changed
 
-- The aarch64 and x86_64 Unix switch backends now each share a single
+- The aarch64, x86 and x86_64 Unix switch backends now each share a single
   register-context layout, and register contexts derive `Default` on every
   architecture. This is internal refactoring with no behavior or API changes.
 
