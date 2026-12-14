@@ -13,37 +13,68 @@ pub extern "C" fn gen_init(a1: usize, a2: *mut usize) -> ! {
 extern "C" {
     pub fn bootstrap_green_task();
     pub fn prefetch(data: *const usize);
-    pub fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers);
 }
 
+/// Register state shared by both powerpc switch backends.
+///
+/// The first twenty-one words hold everything the default backend saves, in
+/// the order written by asm/asm_powerpc_sysv_elf.S: lr (the address to resume
+/// at), cr, sp, and r14--r31. r14/r15/r16 also hold the arguments and the
+/// entry point consumed by `bootstrap_green_task` when a fresh context is
+/// resumed.
+///
+/// The default backend additionally stores the callee-saved floating point
+/// registers f14--f31. The `clobber_abi` backend declares r14--r28, f14--f31
+/// and the non-volatile condition register fields cr2--cr4 clobbered in its
+/// inline asm instead, so the compiler spills any live value to the context's
+/// own stack before the switch and reloads it when the context resumes; the
+/// saved stack pointer keeps those slots alive. It saves only the resume
+/// address, sp and r29--r31 by hand: r29 and r30 are used internally by LLVM
+/// and r31 is the frame pointer, so they cannot be named as asm operands.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct Registers {
-    // array of the non-volatile registers saved by swap_registers. in order:
-    // 0:    lr
-    // 1:    cr
-    // 2:    fp (r1)
-    // 3-20: r14-r31
-    // r2 (the thread pointer) and r13 (the small data area pointer) belong to
-    // the thread rather than to the context, so they are not part of this
-    // struct and swap_registers leaves them alone.
-    // we use r14 and r15 to store the parameters when initialising a call
-    // frame. r16 carries the entry point of the bootstrap function.
-    gpr: [usize; 21],
-
-    // all non-volatile floating point registers (14-31). The compiler aligns
-    // these to offset 88; asm_powerpc_sysv_elf.S saves them there.
-    fp: [f64; 18],
+    // lr: address to jump to when the context is resumed
+    pc: usize,
+    // condition register, used by the default backend only
+    cr: usize,
+    // stack pointer (r1)
+    sp: usize,
+    // r14/r15/r16 hold the arguments and entry point consumed by
+    // `bootstrap_green_task` when a fresh context is resumed; in the default
+    // backend they are also ordinary callee-saved registers.
+    r14: usize,
+    r15: usize,
+    r16: usize,
+    // Remaining callee-saved general registers, used by the default backend
+    // only, except r29--r31 which the clobber_abi backend also saves by hand.
+    r17: usize,
+    r18: usize,
+    r19: usize,
+    r20: usize,
+    r21: usize,
+    r22: usize,
+    r23: usize,
+    r24: usize,
+    r25: usize,
+    r26: usize,
+    r27: usize,
+    r28: usize,
+    r29: usize,
+    r30: usize,
+    r31: usize,
+    // all non-volatile floating point registers f14--f31, used by the default
+    // backend only
+    f: [f64; 18],
 }
 
-const _: () = assert!(std::mem::offset_of!(Registers, fp) == 88);
-
-// register indices:
-const REG_LR: usize = 0;
-const REG_FP: usize = 2;
-const REG_R14: usize = 3; // used to pass parameters on initialisation
-const REG_R15: usize = 4; // used to pass parameters on initialisation
-const REG_R16: usize = 5; // used to pass parameters on initialisation
+const _: () = assert!(std::mem::offset_of!(Registers, pc) == 0);
+const _: () = assert!(std::mem::offset_of!(Registers, cr) == 4);
+const _: () = assert!(std::mem::offset_of!(Registers, sp) == 8);
+const _: () = assert!(std::mem::offset_of!(Registers, r14) == 12);
+const _: () = assert!(std::mem::offset_of!(Registers, r31) == 80);
+const _: () = assert!(std::mem::offset_of!(Registers, f) == 88);
+const _: () = assert!(std::mem::size_of::<Registers>() == 232);
 
 // size of the ELF linkage area in words. The entry function only saves LR at
 // 4(sp), but rounding the reservation up to 16 bytes keeps the stack pointer
@@ -53,7 +84,7 @@ const LINKAGE_AREA: isize = 4;
 impl Registers {
     pub fn prefetch(&self) {
         unsafe {
-            prefetch(&self.gpr[0]);
+            prefetch(&self.pc);
         }
     }
 }
@@ -73,12 +104,103 @@ pub fn initialize_call_frame(
     // stored right above the stack end.
     let sp = mut_offset(sp, -LINKAGE_AREA);
 
-    regs.gpr[REG_FP] = sp as usize;
+    regs.sp = sp as usize;
 
     // parameters passed in non-volatile regs and moved to ABI regs in bootstrap_green_task
-    regs.gpr[REG_R14] = arg;
-    regs.gpr[REG_R15] = arg2 as usize;
-    regs.gpr[REG_R16] = fptr as usize;
+    regs.r14 = arg;
+    regs.r15 = arg2 as usize;
+    regs.r16 = fptr as usize;
 
-    regs.gpr[REG_LR] = bootstrap_green_task as *const () as usize;
+    regs.pc = bootstrap_green_task as *const () as usize;
+}
+
+// Default implementation: `swap_registers` lives in the .S file and writes
+// the whole callee-saved register set to and from `Registers`.
+#[cfg(not(feature = "clobber_abi"))]
+extern "C" {
+    pub fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers);
+}
+
+/// Suspend the current context into `out_regs` and resume `in_regs`.
+///
+/// The compiler already knows which registers are caller-saved through
+/// `clobber_abi("C")`, and r14--r28, f14--f31 and cr2--cr4 are declared
+/// clobbers too, so values live in them are spilled to the current stack
+/// (which the saved `sp` preserves) instead of being written to the context.
+///
+/// # Safety
+///
+/// `in_regs` must hold a previously saved or initialized register set, and
+/// `out_regs` and `in_regs` must not alias.
+#[cfg(feature = "clobber_abi")]
+#[inline(always)]
+pub unsafe fn swap_registers(out_regs: *mut Registers, in_regs: *const Registers) {
+    core::arch::asm!(
+        // Save the resume address, sp and r29--r31. r29 and r30 are used
+        // internally by LLVM and r31 is the frame pointer, so they cannot be
+        // named as asm operands. `bl` puts the address of `1:` in lr; adding
+        // the distance to `2:` yields the resume address. r5 is a clobbered
+        // scratch register: r0 cannot be used as the base of addi, where it
+        // means the literal zero.
+        "bl 1f",
+        "1: mflr %r5",
+        "addi %r5, %r5, (2f - 1b)",
+        "stw %r5, 0(%r3)",
+        "mr %r0, %r1",
+        "stw %r0, 8(%r3)",
+        "stw %r29, 72(%r3)",
+        "stw %r30, 76(%r3)",
+        "stw %r31, 80(%r3)",
+
+        // Load the target context. r14/r15/r16 carry the bootstrap arguments
+        // for a freshly initialized context; on later switches their stale
+        // values are harmless because r14--r28 are declared clobbered below
+        // and r29--r31 are restored by hand.
+        "lwz %r29, 72(%r4)",
+        "lwz %r30, 76(%r4)",
+        "lwz %r31, 80(%r4)",
+        "lwz %r14, 12(%r4)",
+        "lwz %r15, 16(%r4)",
+        "lwz %r16, 20(%r4)",
+        "lwz %r0, 8(%r4)",
+        "mr %r1, %r0",
+        "lwz %r0, 0(%r4)",
+        "mtlr %r0",
+        "blr",
+
+        // Resuming this context lands here, with sp and r29--r31 restored.
+        "2:",
+
+        // r3 = out_regs, r4 = in_regs. The compiler may treat both as
+        // clobbered after the asm thanks to clobber_abi.
+        in("r3") out_regs,
+        in("r4") in_regs,
+
+        // Callee-saved registers that are not carried in the context. The
+        // compiler spills live values to the context's stack and reloads them
+        // when execution returns to `2:`. r29--r31 are excluded because they
+        // cannot be named as asm operands, so the asm saves and restores them
+        // above.
+        lateout("r14") _, lateout("r15") _, lateout("r16") _, lateout("r17") _,
+        lateout("r18") _, lateout("r19") _, lateout("r20") _, lateout("r21") _,
+        lateout("r22") _, lateout("r23") _, lateout("r24") _, lateout("r25") _,
+        lateout("r26") _, lateout("r27") _, lateout("r28") _,
+
+        // Callee-saved floating point registers, and the non-volatile
+        // condition register fields (the C ABI covers cr0, cr1 and cr5--cr7).
+        lateout("f14") _, lateout("f15") _, lateout("f16") _, lateout("f17") _,
+        lateout("f18") _, lateout("f19") _, lateout("f20") _, lateout("f21") _,
+        lateout("f22") _, lateout("f23") _, lateout("f24") _, lateout("f25") _,
+        lateout("f26") _, lateout("f27") _, lateout("f28") _, lateout("f29") _,
+        lateout("f30") _, lateout("f31") _,
+        // Callee-saved AltiVec registers, for builds that enable AltiVec.
+        lateout("v20") _, lateout("v21") _, lateout("v22") _, lateout("v23") _,
+        lateout("v24") _, lateout("v25") _, lateout("v26") _, lateout("v27") _,
+        lateout("v28") _, lateout("v29") _, lateout("v30") _, lateout("v31") _,
+        lateout("cr2") _, lateout("cr3") _, lateout("cr4") _,
+
+        // r0, r3--r12, f0--f13, the volatile condition register fields, ctr,
+        // lr and xer.
+        clobber_abi("C"),
+    );
 }
