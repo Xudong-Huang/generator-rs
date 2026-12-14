@@ -19,9 +19,9 @@ exclude = [".gitignore", ".travis.yml", "appveyor.yml", "benches/**/*"]
 default = ["clobber_abi"]
 # Enables the nightly-only libtest benchmarks: cargo bench --features nightly
 nightly = []
-# Use inline asm with clobber_abi on aarch64 and x86/x86_64 unix and on x86_64
-# Windows so the compiler spills only the registers that are live at each
-# context switch instead of saving the whole callee-saved set in assembly.
+# Use inline asm with clobber_abi on aarch64 and x86/x86_64 unix and on
+# x86/x86_64 Windows so the compiler spills only the registers that are live at
+# each context switch instead of saving the whole callee-saved set in assembly.
 clobber_abi = []
 
 

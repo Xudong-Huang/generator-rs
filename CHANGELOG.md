@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `clobber_abi` Cargo feature, enabled by default: aarch64, x86/x86_64 Unix
-  and x86_64 Windows context switches now use inline assembly that saves
+  and x86/x86_64 Windows context switches now use inline assembly that saves
   only `x19`/`x29` (aarch64), `rbx`/`rbp` (x86_64) or `esi`/`ebp` (x86), the
   resume address, and the stack pointer in the context (the Windows switch
   also swaps the TEB stack bookkeeping fields, as the hand-written backend
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The aarch64, x86 and x86_64 Unix switch backends, and the two x86_64
+- The aarch64, x86 and x86_64 Unix switch backends, and the x86 and x86_64
   Windows switch backends, now each share a single register-context layout,
   and register contexts derive `Default` on every architecture. This is
   internal refactoring with no behavior or API changes.
