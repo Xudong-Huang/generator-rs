@@ -103,10 +103,7 @@ unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
     let teb: usize;
 
     unsafe {
-        std::arch::asm!(
-        "mov {0}, gs:[0x30]",
-        out(reg) teb
-        );
+        std::arch::asm!("mov {0}, gs:[0x30]", out(reg) teb);
     }
 
     *((teb + 0x08) as *mut usize) = regs.stack_base;
@@ -116,23 +113,25 @@ unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
 
 #[cfg(target_arch = "x86")]
 unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
-    let [ebx, esp, ebp, esi, edi, seh_chain, stack_base, stack_limit, dealloc_stack] =
-        parent.regs.regs.gpr;
+    // Both switch backends save the stack pointer at suspend time and store
+    // the address to resume at in the slot it points to, so the parent can be
+    // resumed exactly where it was interrupted.
+    let regs = &parent.regs.regs;
 
     // resume as if the parent returned from swap_registers
-    let eip = *(esp as *const usize);
-    let esp = esp + std::mem::size_of::<usize>();
+    let eip = *(regs.sp as *const usize);
+    let esp = regs.sp + std::mem::size_of::<usize>();
 
-    context.Ebx = ebx as u32;
+    context.Ebx = regs.ebx as u32;
     context.Esp = esp as u32;
-    context.Ebp = ebp as u32;
-    context.Esi = esi as u32;
-    context.Edi = edi as u32;
+    context.Ebp = regs.ebp as u32;
+    context.Esi = regs.esi as u32;
+    context.Edi = regs.edi as u32;
     // The exception handler's epilogue restores the exception chain it was
     // entered with, so the resumed context's chain has to be installed after
     // it returns: the trampoline does that, then jumps to the saved return
     // address.
-    context.Eax = seh_chain as u32;
+    context.Eax = regs.seh_chain as u32;
     context.Edx = eip as u32;
     context.Eip = seh_resume_trampoline as *const () as u32;
 
@@ -144,9 +143,9 @@ unsafe fn context_init(parent: &mut Context, context: &mut CONTEXT) {
 
     // The exception chain is installed by `seh_resume_trampoline` instead:
     // the handler's own epilogue restores the chain it was entered with.
-    *((teb + 0x04) as *mut usize) = stack_base;
-    *((teb + 0x08) as *mut usize) = stack_limit;
-    *((teb + 0xE0C) as *mut usize) = dealloc_stack;
+    *((teb + 0x04) as *mut usize) = regs.stack_base;
+    *((teb + 0x08) as *mut usize) = regs.stack_limit;
+    *((teb + 0xE0C) as *mut usize) = regs.dealloc_stack;
 }
 
 #[cfg(target_arch = "aarch64")]

@@ -23,59 +23,69 @@ pub fn prefetch(data: *const usize) {
 
 /// Register state shared by both x86 Windows switch backends.
 ///
-/// The first five slots hold the callee-saved registers:
-///
-///  0: ebx
-///  1: esp
-///  2: ebp
-///  3: esi
-///  4: edi
-///
-/// followed by the thread information block fields describing the stack:
-///
-///  5: SEH chain (fs:[0x00])
-///  6: stack base (fs:[0x04])
-///  7: stack limit (fs:[0x08])
-///  8: deallocation stack (fs:[0xE0C])
+/// The field order matches the order the default backend saves and restores
+/// them in asm/asm_x86_pe.S: the five callee-saved registers first, followed
+/// by the thread information block fields describing the stack.
 ///
 /// The default backend saves and restores all five registers and the TEB
-/// fields on every switch, in that order (matching asm/asm_x86_pe.S). The
-/// `clobber_abi` backend declares ebx and edi clobbered in its inline asm
-/// instead, so the compiler spills any live value to the context's own stack
-/// before the switch and reloads it when the context resumes; the saved stack
-/// pointer keeps those slots alive. esi and ebp are reserved by LLVM as its
-/// internal and frame pointers, so the inline asm cannot name them and saves
-/// and restores those two by hand. The ebx, esi and edi slots hold the
-/// arguments consumed by `bootstrap_green_task` when a fresh context is
-/// resumed. Both backends switch the TEB fields and store the address to
-/// resume at in the stack slot `esp` points to, so the overflow handler can
-/// resume a parent context saved by either backend.
+/// fields on every switch. The `clobber_abi` backend declares ebx and edi
+/// clobbered in its inline asm instead, so the compiler spills any live value
+/// to the context's own stack before the switch and reloads it when the
+/// context resumes; the saved stack pointer keeps those slots alive. esi and
+/// ebp are reserved by LLVM as its internal and frame pointers, so the inline
+/// asm cannot name them and saves and restores those two by hand. The ebx,
+/// esi and edi fields hold the arguments consumed by `bootstrap_green_task`
+/// when a fresh context is resumed. Both backends switch the TEB fields and
+/// store the address to resume at in the stack slot the saved stack pointer
+/// points to, so the overflow handler can resume a parent context saved by
+/// either backend.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct Registers {
-    pub(crate) gpr: [usize; 9],
+    // ebx holds the first bootstrap argument (the task handle). It is also
+    // LLVM's base pointer, so it cannot be named as an asm operand and both
+    // backends save and restore it by hand.
+    pub(crate) ebx: usize,
+    // stack pointer; the address to resume at is stored in the slot it points
+    // to
+    pub(crate) sp: usize,
+    // frame pointer (ebp)
+    pub(crate) ebp: usize,
+    // esi and edi hold the second and third bootstrap arguments (the thunk
+    // pointer and the init function) when a fresh context is resumed. edi is
+    // declared clobbered by the `clobber_abi` backend; esi is saved by hand
+    // because LLVM reserves it.
+    pub(crate) esi: usize,
+    pub(crate) edi: usize,
+    // SEH chain (fs:[0x00])
+    pub(crate) seh_chain: usize,
+    // TEB stack bookkeeping: StackBase, StackLimit and DeallocationStack.
+    pub(crate) stack_base: usize,
+    pub(crate) stack_limit: usize,
+    pub(crate) dealloc_stack: usize,
 }
+
+const _: () = assert!(std::mem::offset_of!(Registers, ebx) == 0);
+const _: () = assert!(std::mem::offset_of!(Registers, sp) == 4);
+const _: () = assert!(std::mem::offset_of!(Registers, ebp) == 8);
+const _: () = assert!(std::mem::offset_of!(Registers, esi) == 12);
+const _: () = assert!(std::mem::offset_of!(Registers, edi) == 16);
+const _: () = assert!(std::mem::offset_of!(Registers, seh_chain) == 20);
+const _: () = assert!(std::mem::offset_of!(Registers, stack_base) == 24);
+const _: () = assert!(std::mem::offset_of!(Registers, stack_limit) == 28);
+const _: () = assert!(std::mem::offset_of!(Registers, dealloc_stack) == 32);
+const _: () = assert!(std::mem::size_of::<Registers>() == 36);
 
 impl Registers {
     #[inline]
     pub fn prefetch(&self) {
-        let ptr = self.gpr[ESP] as *const usize;
+        let ptr = self.sp as *const usize;
         unsafe {
             prefetch(ptr); // ESP
             prefetch(ptr.add(16)); // ESP + 64
         }
     }
 }
-
-const EBX: usize = 0;
-const ESP: usize = 1;
-const EBP: usize = 2;
-const ESI: usize = 3;
-const EDI: usize = 4;
-const SEH_CHAIN: usize = 5;
-const STACK_BASE: usize = 6;
-const STACK_LIMIT: usize = 7;
-const STACK_DEALLOC: usize = 8;
 
 pub fn initialize_call_frame(
     regs: &mut Registers,
@@ -88,12 +98,12 @@ pub fn initialize_call_frame(
 
     // These registers are frobbed by bootstrap_green_task into the right
     // location so we can invoke the "real init function", `fptr`.
-    regs.gpr[EBX] = arg;
-    regs.gpr[ESI] = arg2 as usize;
-    regs.gpr[EDI] = fptr as usize;
+    regs.ebx = arg;
+    regs.esi = arg2 as usize;
+    regs.edi = fptr as usize;
 
     // Last base pointer on the stack should be 0
-    regs.gpr[EBP] = 0;
+    regs.ebp = 0;
 
     // The SEH records live on the stack, so the generator needs its own chain.
     // It cannot simply be rooted at -1: SEHOP validates that every exception
@@ -103,20 +113,20 @@ pub fn initialize_call_frame(
     // Copy the live terminator handler into a record of our own.
     let final_handler = final_exception_handler();
     let seh_record = mut_offset(sp, -2);
-    regs.gpr[SEH_CHAIN] = seh_record as usize;
+    regs.seh_chain = seh_record as usize;
 
-    regs.gpr[STACK_BASE] = stack.begin() as usize + stack.size() * std::mem::size_of::<usize>();
-    regs.gpr[STACK_LIMIT] = stack.begin() as usize;
+    regs.stack_base = stack.begin() as usize + stack.size() * std::mem::size_of::<usize>();
+    regs.stack_limit = stack.begin() as usize;
     // The base of the stack's mapping is the guard page. Pointing
     // DeallocationStack at it tells the kernel the stack cannot grow any
     // further, so a guard-page fault is reported as EXCEPTION_STACK_OVERFLOW
     // instead of the kernel sometimes consuming the guard page and retrying
     // the access (which would swallow the overflow).
-    regs.gpr[STACK_DEALLOC] = stack.begin() as usize - crate::stack::sys::page_size();
+    regs.dealloc_stack = stack.begin() as usize - crate::stack::sys::page_size();
 
     // setup the init stack
     // this is prepared for the swap context
-    regs.gpr[ESP] = mut_offset(sp, -4) as usize;
+    regs.sp = mut_offset(sp, -4) as usize;
 
     unsafe {
         // leave enough space for RET
