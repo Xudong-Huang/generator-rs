@@ -240,6 +240,7 @@ impl ContextStack {
     /// thread, which may still hold the allocator lock, so they must not
     /// allocate. Like [`Self::current`], the TLS read carries the workaround
     /// for the compiler optimization bug on macOS/Windows.
+    #[cfg(not(target_os = "fuchsia"))] // used only by `guard`, which Fuchsia lacks
     #[inline(never)] // Prevent inlining to ensure TLS access is correct
     pub(crate) fn try_current() -> Option<ContextStack> {
         cfg_select! {
