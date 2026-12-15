@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The x86 Windows register context stores its registers in named fields
+  (`ebx`, `sp`, `ebp`, `esi`, `edi`, `seh_chain` and the TEB stack
+  bookkeeping fields) instead of a nine-word array, with offset and size
+  assertions matching the hand-written switch and the inline asm. Internal
+  refactoring with no behavior change.
+- The macOS/Windows thread-local workaround, the guarded-stack lookup and the
+  stderr write used by the signal handlers now each live in one shared helper.
+  Internal refactoring with no behavior change.
+
+### Fixed
+
+- The Unix stack-overflow signal handler is now async-signal-safe in its
+  non-overflow branch. It previously called `println!` and
+  `Backtrace::force_capture`, which allocate and take std and loader locks that
+  the faulting thread may still hold, risking a deadlock. It now restores the
+  saved signal disposition and writes a fixed message with `write(2)` before
+  returning, so a fault outside the coroutine stack is re-delivered to the
+  previously installed action (a backtrace is no longer printed from this
+  path). The guard lookup used by the signal and exception handlers also reads
+  the thread-local root context without creating it, so a fault on a thread
+  that never created a generator no longer allocates inside the handler.
+
 ## [0.8.15] - 2026-12-15
 
 ### Added
