@@ -233,6 +233,40 @@ impl ContextStack {
         ContextStack { root }
     }
 
+    /// Get the current context stack without creating the root context when
+    /// the calling thread has none.
+    ///
+    /// Signal and exception handlers use this: they run on the faulting
+    /// thread, which may still hold the allocator lock, so they must not
+    /// allocate. Like [`Self::current`], the TLS read carries the workaround
+    /// for the compiler optimization bug on macOS/Windows.
+    #[inline(never)] // Prevent inlining to ensure TLS access is correct
+    pub(crate) fn try_current() -> Option<ContextStack> {
+        cfg_select! {
+            all(not(debug_assertions), any(windows, target_os = "macos")) => {
+                // Use a volatile-style read for the TLS value.
+                compiler_fence(Ordering::SeqCst);
+                let r = std::hint::black_box(ROOT_CONTEXT_P.get());
+                compiler_fence(Ordering::SeqCst);
+
+                if r.is_null() {
+                    None
+                } else {
+                    Some(ContextStack { root: r })
+                }
+            }
+            _ => {
+                let r = ROOT_CONTEXT_P.get();
+
+                if r.is_null() {
+                    None
+                } else {
+                    Some(ContextStack { root: r })
+                }
+            }
+        }
+    }
+
     /// get the top context
     #[inline]
     pub fn top(&self) -> &'static mut Context {
@@ -384,23 +418,38 @@ pub mod guard {
 
     pub type Guard = Range<usize>;
 
+    /// The guard page at the bottom of the stack that is currently running.
+    ///
+    /// This must not allocate: it is called from the signal and exception
+    /// handlers, on the faulting thread, which may hold the allocator lock.
+    /// A thread without a context has no guard of ours, so the returned
+    /// range is empty; that makes the caller fall through to the previously
+    /// installed handler.
     pub fn current() -> Guard {
+        try_current().unwrap_or(0..0)
+    }
+
+    /// [`current`] for signal and exception handlers: returns `None` when the
+    /// calling thread has no context instead of an empty range.
+    ///
+    /// [`ContextStack::current`] creates the root context when the calling
+    /// thread has none, which allocates; this only reads the TLS pointer.
+    pub(crate) fn try_current() -> Option<Guard> {
         // The guard belongs to the stack that is currently executing, which is
         // the top context. `root.child` is only the outermost generator: a
         // nested generator (or a coroutine resumed from another generator)
         // runs on a different mapping, so its overflow would be checked
         // against the wrong guard.
-        let (start, end) = ContextStack::current().top().stack_guard;
+        let (start, end) = ContextStack::try_current()?.top().stack_guard;
 
         // This runs from the signal/exception handler, so it must not panic.
         // The root context (and anything that was never initialized) has a
-        // zero guard; an empty range makes the caller fall through to the
-        // previously installed handler.
+        // zero guard.
         if start == 0 {
-            return 0..0;
+            return None;
         }
 
-        start - page_size()..end
+        Some(start - page_size()..end)
     }
 
     /// The guard page at the bottom of the stack that is currently running.
@@ -410,7 +459,12 @@ pub mod guard {
     /// lies in this page) is the only way to recognize it as an overflow.
     #[cfg(windows)]
     pub fn overflow_page() -> Guard {
-        let (start, _) = ContextStack::current().top().stack_guard;
+        // Do not create the root context here, either: this runs inside the
+        // exception handler, where allocating is unsafe (see `try_current`).
+        let Some(ctx) = ContextStack::try_current() else {
+            return 0..0;
+        };
+        let (start, _) = ctx.top().stack_guard;
 
         if start == 0 {
             return 0..0;

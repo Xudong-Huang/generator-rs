@@ -60,8 +60,10 @@ unsafe extern "C" fn signal_handler(
     let stack_guard = guard::current();
 
     if !stack_guard.contains(&addr) {
-        println!("{}", std::backtrace::Backtrace::force_capture());
-        // Restore the prior disposition recorded before this handler was installed.
+        // Restore the prior disposition recorded before this handler was
+        // installed. Do this before anything else: if the report below blocks,
+        // the fault must still be re-delivered to the saved handler rather
+        // than back into this one.
         let saved = match signum {
             SIGSEGV => Some(&OLD_SIGSEGV),
             SIGBUS => Some(&OLD_SIGBUS),
@@ -72,6 +74,24 @@ unsafe extern "C" fn signal_handler(
                 sigaction(signum, (*saved.action.get()).as_ptr(), null_mut());
             }
         }
+
+        // The fault may have been raised inside malloc or the dynamic loader,
+        // whose locks this thread still holds, so only async-signal-safe calls
+        // are allowed here: no allocation, no formatting and no std locks
+        // (a backtrace or println! can deadlock). Write a fixed message
+        // instead. The signal is re-delivered when the handler returns and
+        // then follows the restored disposition: with the default action the
+        // process terminates and can dump a core.
+        let msg: &[u8] = match signum {
+            SIGSEGV => b"\nSIGSEGV outside the coroutine stack\n",
+            SIGBUS => b"\nSIGBUS outside the coroutine stack\n",
+            _ => b"\nsignal outside the coroutine stack\n",
+        };
+        libc::write(
+            libc::STDERR_FILENO,
+            msg.as_ptr() as *const libc::c_void,
+            msg.len(),
+        );
 
         // we are unable to handle this
         return;
