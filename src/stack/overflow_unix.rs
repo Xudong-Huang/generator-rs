@@ -30,6 +30,20 @@ impl SavedAction {
 static OLD_SIGSEGV: SavedAction = SavedAction::new();
 static OLD_SIGBUS: SavedAction = SavedAction::new();
 
+/// Write `msg` to stderr without allocating or taking any lock.
+///
+/// This runs inside the signal handler, where the fault may have been raised
+/// inside malloc or the dynamic loader with their locks still held, so only
+/// async-signal-safe calls are allowed: `write` is safe, `eprintln!` is not
+/// (it crashes inside the handler on android x86_64).
+unsafe fn write_stderr(msg: &[u8]) {
+    libc::write(
+        libc::STDERR_FILENO,
+        msg.as_ptr() as *const libc::c_void,
+        msg.len(),
+    );
+}
+
 // Signal handler for the SIGSEGV and SIGBUS handlers. We've got guard pages
 // (unmapped pages) at the end of every thread's stack, so if a thread ends
 // up running into the guard page it'll trigger this handler. We want to
@@ -64,10 +78,13 @@ unsafe extern "C" fn signal_handler(
         // installed. Do this before anything else: if the report below blocks,
         // the fault must still be re-delivered to the saved handler rather
         // than back into this one.
-        let saved = match signum {
-            SIGSEGV => Some(&OLD_SIGSEGV),
-            SIGBUS => Some(&OLD_SIGBUS),
-            _ => None,
+        let (saved, msg): (Option<&SavedAction>, &[u8]) = match signum {
+            SIGSEGV => (
+                Some(&OLD_SIGSEGV),
+                b"\nSIGSEGV outside the coroutine stack\n",
+            ),
+            SIGBUS => (Some(&OLD_SIGBUS), b"\nSIGBUS outside the coroutine stack\n"),
+            _ => (None, b"\nsignal outside the coroutine stack\n"),
         };
         if let Some(saved) = saved {
             if saved.ready.load(Ordering::Acquire) {
@@ -75,36 +92,16 @@ unsafe extern "C" fn signal_handler(
             }
         }
 
-        // The fault may have been raised inside malloc or the dynamic loader,
-        // whose locks this thread still holds, so only async-signal-safe calls
-        // are allowed here: no allocation, no formatting and no std locks
-        // (a backtrace or println! can deadlock). Write a fixed message
-        // instead. The signal is re-delivered when the handler returns and
-        // then follows the restored disposition: with the default action the
-        // process terminates and can dump a core.
-        let msg: &[u8] = match signum {
-            SIGSEGV => b"\nSIGSEGV outside the coroutine stack\n",
-            SIGBUS => b"\nSIGBUS outside the coroutine stack\n",
-            _ => b"\nsignal outside the coroutine stack\n",
-        };
-        libc::write(
-            libc::STDERR_FILENO,
-            msg.as_ptr() as *const libc::c_void,
-            msg.len(),
-        );
+        // The signal is re-delivered when the handler returns and then follows
+        // the restored disposition: with the default action the process
+        // terminates and can dump a core.
+        write_stderr(msg);
 
         // we are unable to handle this
         return;
     }
 
-    // eprintln! is not async-signal-safe and crashes inside the handler on
-    // android x86_64, so write the message directly
-    let msg = b"\ncoroutine has overflowed its stack\n";
-    libc::write(
-        libc::STDERR_FILENO,
-        msg.as_ptr() as *const libc::c_void,
-        msg.len(),
-    );
+    write_stderr(b"\ncoroutine has overflowed its stack\n");
 
     let context = ContextStack::current().top();
     // An overflow that was already reported for this stack can only come from
