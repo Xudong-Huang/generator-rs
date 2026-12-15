@@ -275,6 +275,7 @@ impl ContextStack {
     }
 
     /// get the coroutine context
+    // Conditional inline hint for the macOS/Windows release workaround (see `current`).
     #[cfg_attr(
         all(not(debug_assertions), any(windows, target_os = "macos")),
         inline(never)
@@ -365,6 +366,7 @@ fn type_error<A>(msg: &str) -> ! {
 }
 
 /// check the current context if it's generator
+// Conditional inline hint for the macOS/Windows release workaround (see `current`).
 #[cfg_attr(
     all(not(debug_assertions), any(windows, target_os = "macos")),
     inline(never)
@@ -388,6 +390,7 @@ pub fn is_generator() -> bool {
 
 /// get the current context local data
 /// only coroutine support local data
+// Conditional inline hint for the macOS/Windows release workaround (see `current`).
 #[cfg_attr(
     all(not(debug_assertions), any(windows, target_os = "macos")),
     inline(never)
