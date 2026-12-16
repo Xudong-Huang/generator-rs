@@ -1,3 +1,11 @@
+// Run these benchmarks pinned to a P-core with a single libtest thread:
+//
+//     taskset -c 4 cargo bench --features nightly yield -- --test-threads=1
+//
+// On hybrid CPUs an unpinned run migrates between P-cores and E-cores.
+// Without `--test-threads=1`, libtest's microbenchmark calibration can land in
+// a noisy low-iteration regime (inflated ns/iter with large +/- and long runs).
+// Setting `RUST_TEST_THREADS=1` is equivalent.
 #![feature(test)]
 #![allow(deprecated)]
 extern crate generator;
