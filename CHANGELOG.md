@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read is not folded into the caller across a context switch; the compiler
   fences, `black_box`, and conditional non-inline hints on the other accessors
   are gone.
+- `Context`'s input and output slots are now `Option<NonNull<dyn Any>>` behind
+  a private `Slot` helper instead of `MaybeUninit<*mut dyn Any>`. An unbound
+  slot is `None` rather than a zeroed fat pointer, and binding plus the
+  type-erased `Option<A>`/`Option<T>` downcast live in one place. Internal
+  refactoring with no behavior change.
 
 ### Fixed
 

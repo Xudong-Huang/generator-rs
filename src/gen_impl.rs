@@ -424,16 +424,10 @@ struct GeneratorImpl<'a, A, T> {
 }
 
 impl<A: Any, T: Any> GeneratorImpl<'_, A, T> {
-    /// point the deprecated `Context` input/output fields at this generator's
+    /// point the deprecated `Context` input/output slots at this generator's
     /// slots, so `yield_`/`get_yield` can reach them without a `Scope`
     fn init_context(&mut self) {
-        unsafe {
-            std::ptr::write(
-                self.context.para.as_mut_ptr(),
-                &mut self.para as &mut dyn Any,
-            );
-            std::ptr::write(self.context.ret.as_mut_ptr(), &mut self.ret as &mut dyn Any);
-        }
+        self.context.bind_slots(&mut self.para, &mut self.ret);
     }
 }
 

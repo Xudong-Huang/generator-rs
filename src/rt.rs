@@ -4,8 +4,7 @@
 //!
 use std::any::Any;
 use std::cell::Cell;
-use std::mem::MaybeUninit;
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use crate::reg_context::RegContext;
 
@@ -70,6 +69,55 @@ pub enum Error {
     ContextErr,
 }
 
+/// A type-erased pointer to a generator's `Option<D>` input or output slot.
+///
+/// `None` means no slot has been bound. Only the deprecated non-scoped API
+/// binds the slots, through [`Context::bind_slots`]; scoped generators keep
+/// their input and output slots in `Scope` instead.
+#[derive(Clone, Copy)]
+struct Slot(Option<NonNull<dyn Any>>);
+
+impl Slot {
+    /// A slot that has not been bound to a generator's slot.
+    const UNBOUND: Slot = Slot(None);
+
+    /// Bind this slot to a generator's concrete `Option<D>` slot.
+    fn bind<D: Any>(&mut self, slot: &mut Option<D>) {
+        let any: &mut dyn Any = slot;
+        self.0 = NonNull::new(ptr::from_mut(any));
+    }
+
+    /// Borrow the bound `Option<D>`, panicking if the slot is unbound or
+    /// holds a different type.
+    #[inline]
+    fn downcast_mut<D: Any>(&mut self, msg: &str) -> &mut Option<D> {
+        let Some(bound) = self.0.as_mut() else {
+            panic!("{msg}: no slot bound to this context");
+        };
+        // SAFETY: `bind` only stores pointers to the `Option<D>` slots of
+        // the generator that owns this context, which outlive the context's
+        // use, and the downcast below checks the slot's type before it is
+        // accessed.
+        let any: &mut dyn Any = unsafe { bound.as_mut() };
+        match any.downcast_mut::<Option<D>>() {
+            Some(slot) => slot,
+            None => type_error::<D>(msg),
+        }
+    }
+
+    /// Take the value out of the bound `Option<D>`.
+    #[inline]
+    fn take<D: Any>(&mut self, msg: &str) -> Option<D> {
+        self.downcast_mut::<D>(msg).take()
+    }
+
+    /// Store `value` in the bound `Option<D>`.
+    #[inline]
+    fn set<D: Any>(&mut self, value: D, msg: &str) {
+        *self.downcast_mut::<D>(msg) = Some(value);
+    }
+}
+
 /// generator context
 #[repr(C)]
 #[repr(align(128))]
@@ -81,9 +129,9 @@ pub struct Context {
     /// parent context
     pub parent: *mut Context,
     /// passed in para for send
-    pub para: MaybeUninit<*mut dyn Any>,
+    para: Slot,
     /// this is just a buffer for the return value
-    pub ret: MaybeUninit<*mut dyn Any>,
+    ret: Slot,
     /// track generator ref, yield will -1, send will +1
     ///
     /// The low bits hold the run state, see `REF_IDLE`/`REF_ACTIVE`/
@@ -109,8 +157,8 @@ impl Context {
     pub fn new() -> Context {
         Context {
             regs: RegContext::empty(),
-            para: MaybeUninit::zeroed(),
-            ret: MaybeUninit::zeroed(),
+            para: Slot::UNBOUND,
+            ret: Slot::UNBOUND,
             _ref: REF_ACTIVE, // not idle: nothing has been installed yet
             err: None,
             child: ptr::null_mut(),
@@ -127,35 +175,31 @@ impl Context {
         !std::ptr::eq(self.parent, self)
     }
 
+    /// Bind the input and output slots to the generator's concrete
+    /// `Option<A>` and `Option<T>` slots.
+    ///
+    /// Used by the deprecated non-scoped API: `yield_`, `get_yield`,
+    /// `yield_with` and the coroutine helpers reach the slots through the
+    /// context instead of a `Scope`.
+    pub fn bind_slots<A: Any, T: Any>(&mut self, para: &mut Option<A>, ret: &mut Option<T>) {
+        self.para.bind(para);
+        self.ret.bind(ret);
+    }
+
     /// get current generator send para
     #[inline]
     pub fn get_para<A>(&mut self) -> Option<A>
     where
         A: Any,
     {
-        let para = unsafe {
-            let para_ptr = *self.para.as_mut_ptr();
-            assert!(!para_ptr.is_null());
-            &mut *para_ptr
-        };
-        match para.downcast_mut::<Option<A>>() {
-            Some(v) => v.take(),
-            None => type_error::<A>("get yield type mismatch error detected"),
-        }
+        self.para.take("get yield type mismatch error detected")
     }
 
     /// set current generator send para
     #[inline]
     pub fn set_para<A: Any>(&mut self, data: A) {
-        let para = unsafe {
-            let para_ptr = *self.para.as_mut_ptr();
-            assert!(!para_ptr.is_null());
-            &mut *para_ptr
-        };
-        match para.downcast_mut::<Option<A>>() {
-            Some(para) => *para = Some(data),
-            None => type_error::<A>("set yield type mismatch error detected"),
-        }
+        self.para
+            .set(data, "set yield type mismatch error detected");
     }
 
     /// set current generator return value
@@ -164,15 +208,7 @@ impl Context {
     where
         T: Any,
     {
-        let ret = unsafe {
-            let ret_ptr = *self.ret.as_mut_ptr();
-            assert!(!ret_ptr.is_null());
-            &mut *ret_ptr
-        };
-        match ret.downcast_mut::<Option<T>>() {
-            Some(r) => *r = Some(v),
-            None => type_error::<T>("set return type mismatch error detected"),
-        }
+        self.ret.set(v, "set return type mismatch error detected");
     }
 }
 
@@ -448,6 +484,33 @@ mod test {
             assert!(std::ptr::eq((*ctx).parent, ctx));
             drop(Box::from_raw(ctx));
         }
+    }
+
+    #[test]
+    fn test_context_io_slots() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut ctx = Context::new();
+        let mut para: Option<u32> = None;
+        let mut ret: Option<u32> = None;
+        ctx.bind_slots(&mut para, &mut ret);
+
+        ctx.set_para(7u32);
+        assert_eq!(ctx.get_para::<u32>(), Some(7));
+        assert_eq!(ctx.get_para::<u32>(), None);
+        ctx.set_ret(9u32);
+
+        // a fresh context has no bound slots and must panic instead of
+        // dereferencing a null pointer
+        let mut unbound = Context::new();
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            unbound.set_ret(1u32);
+        }))
+        .is_err());
+
+        // the bound slots are the ones the generator owns
+        assert_eq!(para, None);
+        assert_eq!(ret, Some(9));
     }
 
     #[test]
