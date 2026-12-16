@@ -28,9 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generator stack reserves a two-page stack guarantee region below the guard
   page, so the kernel can deliver `EXCEPTION_STACK_OVERFLOW` and run the
   vectored handler instead of terminating the process before the handler is
-  reached. The Windows overflow tests (nested, repeated and caught overflows)
-  are now enabled and the guard region uses `PAGE_READWRITE | PAGE_GUARD` like
-  a Windows thread stack.
+  reached. The guard page uses `PAGE_READWRITE | PAGE_GUARD` like a Windows
+  thread stack, while the guarantee pages below it stay `PAGE_READWRITE` so
+  the handler can use the overflowed stack without hitting another guard
+  page. The Windows overflow tests (nested, repeated and caught overflows)
+  are now enabled.
 - The Unix stack-overflow signal handler is now async-signal-safe in its
   non-overflow branch. It previously called `println!` and
   `Backtrace::force_capture`, which allocate and take std and loader locks that

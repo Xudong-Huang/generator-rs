@@ -461,12 +461,15 @@ mod test {
             let result = catch_unwind(|| {
                 let mut g = Gn::new_scoped(move |_s: Scope<(), ()>| {
                     let guard = super::guard::current();
+                    // The guard page is the page directly below the usable
+                    // stack; the pages below it are writable stack guarantee
+                    // space for the overflow handler.
+                    let guard_page = guard.start + crate::stack::sys::guard_size()
+                        - crate::stack::sys::page_size();
 
-                    // Write to the guard page instead of reading it: Windows
-                    // reports a write to the read-only guard page as an access
-                    // violation, and unlike a read it can never be silently
-                    // retried after the kernel consumes the guard bit.
-                    unsafe { std::ptr::write_volatile(guard.start as *mut usize, 0) };
+                    // Touch the guard page directly instead of recursing
+                    // until the stack runs out.
+                    unsafe { std::ptr::write_volatile(guard_page as *mut usize, 0) };
 
                     panic!("the guard page access should have overflowed the stack");
                 });

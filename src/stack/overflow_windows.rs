@@ -30,15 +30,14 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
     let fault_sp = context.Sp as usize;
 
     // A stack guard-page fault reaches us as EXCEPTION_STACK_OVERFLOW: the
-    // kernel converts it once the stack cannot grow any further. When it does
-    // so, it makes the stack guarantee pages available (lowering StackLimit
-    // into the guard region) so that the exception dispatcher and this
-    // handler can run on the overflowed stack, and the faulting stack pointer
-    // or address can land in any page of the guard region, not only the page
-    // next to the usable stack.
+    // kernel clears the guard page and delivers the exception on the
+    // overflowed stack, where the writable stack guarantee pages below the
+    // guard page give the exception dispatcher and this handler room to run.
+    // The faulting stack pointer or address lands in the guard region below
+    // `Stack::begin()`.
     //
     // An access violation is still accepted as a fallback: on some systems a
-    // write to the guard region may be reported this way, and then the faulting
+    // write to the guard page may be reported this way, and then the faulting
     // address is the only way to recognize the overflow.
     let overflow = if rec.ExceptionCode == EXCEPTION_STACK_OVERFLOW as u32 {
         let guard = guard::current();
