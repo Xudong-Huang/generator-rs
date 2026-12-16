@@ -92,7 +92,7 @@ impl Slot {
     #[inline]
     fn downcast_mut<D: Any>(&mut self, msg: &str) -> &mut Option<D> {
         let Some(bound) = self.0.as_mut() else {
-            panic!("{msg}: no slot bound to this context");
+            unbound_slot(msg)
         };
         // SAFETY: `bind` only stores pointers to the `Option<D>` slots of
         // the generator that owns this context, which outlive the context's
@@ -116,6 +116,14 @@ impl Slot {
     fn set<D: Any>(&mut self, value: D, msg: &str) {
         *self.downcast_mut::<D>(msg) = Some(value);
     }
+}
+
+/// Panic for an unbound slot. Kept out of line and cold so the formatted
+/// panic setup is not hoisted into the hot yield path.
+#[cold]
+#[inline(never)]
+fn unbound_slot(msg: &str) -> ! {
+    panic!("{msg}: no slot bound to this context");
 }
 
 /// generator context
