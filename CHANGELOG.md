@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Windows stack overflows from recursive code (not only direct guard-page
+  accesses) are now caught and reported as `Error::StackErr`. Each Windows
+  generator stack reserves a two-page stack guarantee region below the guard
+  page, so the kernel can deliver `EXCEPTION_STACK_OVERFLOW` and run the
+  vectored handler instead of terminating the process before the handler is
+  reached. The Windows overflow tests (nested, repeated and caught overflows)
+  are now enabled and the guard region uses `PAGE_READWRITE | PAGE_GUARD` like
+  a Windows thread stack.
 - The Unix stack-overflow signal handler is now async-signal-safe in its
   non-overflow branch. It previously called `println!` and
   `Backtrace::force_capture`, which allocate and take std and loader locks that

@@ -29,14 +29,21 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
     #[cfg(target_arch = "aarch64")]
     let fault_sp = context.Sp as usize;
 
-    // A read of the read-only guard page reaches us as a stack overflow,
-    // because the kernel converts a stack guard-page fault below the stack
-    // limit. A write does not: the read-only protection is checked first, so
-    // it is reported as an access violation instead. The stack pointer can
-    // still be far above the guard page in that case, so the faulting address
-    // is the only way to recognize the overflow.
+    // A stack guard-page fault reaches us as EXCEPTION_STACK_OVERFLOW: the
+    // kernel converts it once the stack cannot grow any further. When it does
+    // so, it makes the stack guarantee pages available (lowering StackLimit
+    // into the guard region) so that the exception dispatcher and this
+    // handler can run on the overflowed stack, and the faulting stack pointer
+    // or address can land in any page of the guard region, not only the page
+    // next to the usable stack.
+    //
+    // An access violation is still accepted as a fallback: on some systems a
+    // write to the guard region may be reported this way, and then the faulting
+    // address is the only way to recognize the overflow.
     let overflow = if rec.ExceptionCode == EXCEPTION_STACK_OVERFLOW as u32 {
-        guard::current().contains(&fault_sp)
+        let guard = guard::current();
+        guard.contains(&fault_sp)
+            || (rec.NumberParameters >= 2 && guard.contains(&rec.ExceptionInformation[1]))
     } else if rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as u32 {
         rec.NumberParameters >= 2 && guard::overflow_page().contains(&rec.ExceptionInformation[1])
     } else {

@@ -94,6 +94,14 @@ pub fn min_stack_size() -> usize {
     page_size()
 }
 
+/// Size of the inaccessible region below the usable stack.
+///
+/// Unix uses a single guard page; the signal handler runs on the alternate
+/// signal stack instead of needing extra room below the guard.
+pub fn guard_size() -> usize {
+    page_size()
+}
+
 #[cfg(not(target_os = "fuchsia"))]
 pub fn max_stack_size() -> usize {
     static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);

@@ -7,7 +7,7 @@ use generator::*;
 
 // Exhausts the current stack without relying on tail-call optimization, so
 // release builds cannot turn it into a loop.
-#[cfg(all(not(target_os = "fuchsia"), not(windows)))]
+#[cfg(not(target_os = "fuchsia"))]
 #[inline(never)]
 fn overflow_stack(n: usize) -> usize {
     let buf = [0u8; 512];
@@ -773,7 +773,7 @@ fn test_stack_box_large_functor_fits() {
     assert!(g.is_done());
 }
 
-#[cfg(all(not(target_os = "fuchsia"), not(windows)))]
+#[cfg(not(target_os = "fuchsia"))]
 #[test]
 fn test_nested_stack_overflow() {
     use std::panic::catch_unwind;
@@ -799,7 +799,6 @@ fn test_nested_stack_overflow() {
 // stack by switching context there.
 #[cfg(all(
     not(target_os = "fuchsia"),
-    not(windows),
     not(all(target_os = "macos", target_arch = "x86_64"))
 ))]
 #[test]
@@ -821,7 +820,7 @@ fn test_repeated_stack_overflow_on_one_thread() {
     }
 }
 
-#[cfg(all(not(target_os = "fuchsia"), not(windows)))]
+#[cfg(not(target_os = "fuchsia"))]
 #[test]
 fn test_caught_stack_overflow_drops_cleanly() {
     use std::panic::{catch_unwind, AssertUnwindSafe};

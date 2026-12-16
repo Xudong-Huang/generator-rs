@@ -413,12 +413,12 @@ pub fn get_local_data() -> *mut u8 {
 #[cfg(not(target_os = "fuchsia"))]
 pub mod guard {
     use crate::rt::ContextStack;
-    use crate::stack::sys::page_size;
     use std::ops::Range;
 
     pub type Guard = Range<usize>;
 
-    /// The guard page at the bottom of the stack that is currently running.
+    /// The guard region at the bottom of the stack that is currently running,
+    /// including the usable stack mapped above it.
     ///
     /// This must not allocate: it is called from the signal and exception
     /// handlers, on the faulting thread, which may hold the allocator lock.
@@ -430,7 +430,7 @@ pub mod guard {
             return 0..0;
         };
 
-        start - page_size()..end
+        start - crate::stack::sys::guard_size()..end
     }
 
     /// The guarded stack range of the top context.
@@ -458,18 +458,19 @@ pub mod guard {
         Some((start, end))
     }
 
-    /// The guard page at the bottom of the stack that is currently running.
+    /// The guard region below the stack that is currently running.
     ///
-    /// Windows reports an access to the read-only guard page as an access
-    /// violation when the access is a write, so the faulting address (which
-    /// lies in this page) is the only way to recognize it as an overflow.
+    /// Windows normally reports a fault in the guard region as
+    /// `EXCEPTION_STACK_OVERFLOW`. Some systems may still report it as an
+    /// access violation, in which case the faulting address lies in this
+    /// range; that is the only way to recognize the overflow there.
     #[cfg(windows)]
     pub fn overflow_page() -> Guard {
         let Some((start, _)) = stack_guard() else {
             return 0..0;
         };
 
-        start - page_size()..start
+        start - crate::stack::sys::guard_size()..start
     }
 }
 

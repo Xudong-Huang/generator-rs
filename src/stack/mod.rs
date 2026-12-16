@@ -1,11 +1,12 @@
 //! # generator stack
 //!
 //! Each generator runs on its own mapped stack. The mapping is the requested
-//! size (rounded up to whole pages) plus one guard page at its low end; the
-//! guard page is made inaccessible (`PROT_NONE` on Unix, a read-only
-//! `PAGE_GUARD` page on Windows). [`Stack::begin`] is the first usable
-//! address above it, and the stack grows downwards from the mapping's high
-//! end towards that guard page.
+//! size (rounded up to whole pages) plus a guard region at its low end: one
+//! guard page (`PROT_NONE` on Unix, `PAGE_GUARD` on Windows) and, on Windows,
+//! the stack guarantee pages Windows uses to deliver a stack-overflow
+//! exception. [`Stack::begin`] is the first usable address above it, and the
+//! stack grows downwards from the mapping's high end towards that guard
+//! region.
 //!
 //! Values are bump-allocated from the high end by
 //! [`Stack::alloc_uninit_box`]. A private header (a stack handle and the
@@ -589,14 +590,14 @@ thread_local! {
 
 impl Drop for StackMem {
     fn drop(&mut self) {
-        let page_size = sys::page_size();
+        let guard_size = sys::guard_size();
         let guard = self
             .buf
             .bottom
             .cast::<u8>()
-            .wrapping_sub(page_size)
+            .wrapping_sub(guard_size)
             .cast::<c_void>();
-        let size_with_guard = self.buf.len() + page_size;
+        let size_with_guard = self.buf.len() + guard_size;
         unsafe {
             sys::deallocate_stack(guard, size_with_guard);
         }

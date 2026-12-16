@@ -17,13 +17,16 @@ use std::marker::PhantomData;
 use std::panic;
 use std::thread;
 
-/// The default stack size for generators.
+/// The default stack size for generators, in `usize` words.
 ///
-/// Expressed in `usize` words (not bytes): on a 64-bit target this is 4096
-/// words, i.e. 32 KiB; on a 32-bit target it is 8192 words, also 32 KiB. The
-/// public `*_opt` constructors take their `size` argument in the same unit
-/// (`usize` words).
-// windows has a minimal size as 0x4a8!!!!
+/// On a 64-bit target this is 4096 words (32 KiB); on a 32-bit target it is
+/// 8192 words (also 32 KiB). The public `*_opt` constructors take their
+/// `size` argument in the same unit (`usize` words).
+///
+/// The usable stack is rounded up to a multiple of the target's page size,
+/// and requests below one page are rounded up to it. On Windows the stack
+/// mapping also includes the guard page and stack guarantee pages below the
+/// usable stack; these are not part of the requested size.
 pub const DEFAULT_STACK_SIZE: usize = 0x8000 / std::mem::size_of::<usize>();
 
 #[inline]
@@ -803,12 +806,8 @@ impl<A, T> Drop for GeneratorImpl<'_, A, T> {
     }
 }
 
-// Windows cannot reliably surface the guard-page fault as
-// `EXCEPTION_STACK_OVERFLOW` from a probe frame (the kernel may consume the
-// guard page and retry the access instead), so the overflow tests are only
-// run where a real stack exhaustion can be triggered in-process.
 #[cfg(test)]
-#[cfg(all(not(target_os = "fuchsia"), not(windows)))]
+#[cfg(not(target_os = "fuchsia"))]
 mod test {
     use super::*;
     use std::panic::{catch_unwind, AssertUnwindSafe};

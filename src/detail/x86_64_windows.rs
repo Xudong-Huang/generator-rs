@@ -124,12 +124,13 @@ pub fn initialize_call_frame(
 
     regs.stack_base = stack.end() as usize;
     regs.stack_limit = stack.begin() as usize;
-    // The base of the stack's mapping is the guard page. Pointing
-    // DeallocationStack at it tells the kernel the stack cannot grow any
-    // further, so a guard-page fault is reported as EXCEPTION_STACK_OVERFLOW
-    // instead of the kernel sometimes consuming the guard page and retrying
-    // the access (which would swallow the overflow).
-    regs.dealloc_stack = stack.begin() as usize - crate::stack::sys::page_size();
+    // The base of the stack's mapping is the guard region, which includes the
+    // stack guarantee pages below the guard page. Pointing DeallocationStack
+    // at it tells the kernel the stack cannot grow any further, so a
+    // guard-page fault is reported as EXCEPTION_STACK_OVERFLOW instead of the
+    // kernel sometimes consuming the guard page and retrying the access
+    // (which would swallow the overflow).
+    regs.dealloc_stack = stack.begin() as usize - crate::stack::sys::guard_size();
 }
 
 // Default implementation: `swap_registers` lives in the .S file and writes
