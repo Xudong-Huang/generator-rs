@@ -1160,6 +1160,39 @@ fn test_generator_moves_across_threads() {
 }
 
 #[test]
+fn test_tls_context_across_threads() {
+    static LOCAL: u8 = 0;
+    let local_addr = &LOCAL as *const u8 as usize;
+
+    for _ in 0..8 {
+        let mut g = Gn::<()>::new_scoped(move |mut s| {
+            assert!(is_generator());
+            assert_eq!(get_local_data(), local_addr as *mut u8);
+            s.yield_(1u32);
+
+            // Resumed on a second thread: the TLS root must be resolved for
+            // that thread, not the one the generator was created on.
+            assert!(is_generator());
+            assert_eq!(get_local_data(), local_addr as *mut u8);
+            s.yield_(2u32);
+
+            assert!(is_generator());
+            assert_eq!(get_local_data(), local_addr as *mut u8);
+            3u32
+        });
+        g.set_local_data(local_addr as *mut u8);
+        assert_eq!(g.next(), Some(1));
+
+        let handle = std::thread::spawn(move || {
+            assert_eq!(g.next(), Some(2));
+            assert_eq!(g.next(), Some(3));
+            assert!(g.is_done());
+        });
+        handle.join().unwrap();
+    }
+}
+
+#[test]
 fn test_into_raw_from_raw() {
     let g = Gn::<()>::new_scoped(|mut s| {
         s.yield_(1u32);

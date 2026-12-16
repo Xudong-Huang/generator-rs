@@ -14,9 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bookkeeping fields) instead of a nine-word array, with offset and size
   assertions matching the hand-written switch and the inline asm. Internal
   refactoring with no behavior change.
-- The macOS/Windows thread-local workaround, the guarded-stack lookup and the
-  stderr write used by the signal handlers now each live in one shared helper.
-  Internal refactoring with no behavior change.
+- The guarded-stack lookup and the stderr write used by the signal handlers now
+  each live in one shared helper. The macOS/Windows thread-local workaround was
+  simplified to keeping `current` and `try_current` out of line, so the TLS
+  read is not folded into the caller across a context switch; the compiler
+  fences, `black_box`, and conditional non-inline hints on the other accessors
+  are gone.
 
 ### Fixed
 

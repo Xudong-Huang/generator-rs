@@ -6,8 +6,6 @@ use std::any::Any;
 use std::cell::Cell;
 use std::mem::MaybeUninit;
 use std::ptr;
-#[cfg(all(not(debug_assertions), any(windows, target_os = "macos")))]
-use std::sync::atomic::{compiler_fence, Ordering};
 
 use crate::reg_context::RegContext;
 
@@ -206,44 +204,16 @@ impl ContextStack {
 
     /// get the current context stack
     ///
-    /// WORKAROUND for Rust 1.89+ compiler optimization bug on macOS/Windows
-    /// The thread-local access can be incorrectly optimized in release builds,
-    /// causing ROOT_CONTEXT_P.get() to return stale or incorrect values.
+    /// Kept out of line so the TLS read is not folded into the caller across a
+    /// context switch: inlining it made `ROOT_CONTEXT_P.get()` return null on
+    /// a resumed generator stack in release builds (observed on Windows and
+    /// working around the same Rust 1.89+ optimizer issue on macOS).
     #[inline(never)] // Prevent inlining to ensure TLS access is correct
     pub fn current() -> ContextStack {
-        let r = Self::load_root_ptr();
-        let root = if r.is_null() {
-            cfg_select! {
-                all(not(debug_assertions), any(windows, target_os = "macos")) => {
-                    std::hint::black_box(Self::init_root())
-                }
-                _ => Self::init_root(),
-            }
-        } else {
-            r
-        };
+        let r = ROOT_CONTEXT_P.get();
+        let root = if r.is_null() { Self::init_root() } else { r };
 
         ContextStack { root }
-    }
-
-    /// Read the thread's root context pointer.
-    ///
-    /// The macOS/Windows release workaround lives here so that [`Self::current`]
-    /// and [`Self::try_current`] share one copy of it. It is inlined into those
-    /// `#[inline(never)]` functions, so the TLS access stays where it was.
-    #[inline(always)]
-    fn load_root_ptr() -> *mut Context {
-        cfg_select! {
-            all(not(debug_assertions), any(windows, target_os = "macos")) => {
-                // Use a volatile-style read for the TLS value.
-                compiler_fence(Ordering::SeqCst);
-                let r = std::hint::black_box(ROOT_CONTEXT_P.get());
-                compiler_fence(Ordering::SeqCst);
-
-                r
-            }
-            _ => ROOT_CONTEXT_P.get(),
-        }
     }
 
     /// Get the current context stack without creating the root context when
@@ -255,7 +225,7 @@ impl ContextStack {
     #[cfg(not(target_os = "fuchsia"))] // used only by `guard`, which Fuchsia lacks
     #[inline(never)] // Prevent inlining to ensure TLS access is correct
     pub(crate) fn try_current() -> Option<ContextStack> {
-        let root = Self::load_root_ptr();
+        let root = ROOT_CONTEXT_P.get();
 
         if root.is_null() {
             None
@@ -275,29 +245,12 @@ impl ContextStack {
     }
 
     /// get the coroutine context
-    // Conditional inline hint for the macOS/Windows release workaround (see `current`).
-    #[cfg_attr(
-        all(not(debug_assertions), any(windows, target_os = "macos")),
-        inline(never)
-    )]
-    #[cfg_attr(
-        not(all(not(debug_assertions), any(windows, target_os = "macos"))),
-        inline
-    )]
+    #[inline]
     pub fn co_ctx(&self) -> Option<&'static mut Context> {
         // Walk the parent links as raw pointers: creating a `&mut` to the
         // root just to compare or read `local_data` would alias `root.parent`
         // when the stack is empty.
         let mut ctx = unsafe { (*self.root).parent };
-        cfg_select! {
-            all(not(debug_assertions), any(windows, target_os = "macos")) => {
-                // Ensure the root pointer is valid before searching.
-                compiler_fence(Ordering::SeqCst);
-                // Prevent optimization issues when reading the top context.
-                ctx = std::hint::black_box(ctx);
-            }
-            _ => {}
-        }
 
         while !std::ptr::eq(ctx, self.root) {
             // SAFETY: every context on the parent chain is a live allocation
@@ -366,22 +319,9 @@ fn type_error<A>(msg: &str) -> ! {
 }
 
 /// check the current context if it's generator
-// Conditional inline hint for the macOS/Windows release workaround (see `current`).
-#[cfg_attr(
-    all(not(debug_assertions), any(windows, target_os = "macos")),
-    inline(never)
-)]
-#[cfg_attr(
-    not(all(not(debug_assertions), any(windows, target_os = "macos"))),
-    inline
-)]
+#[inline]
 pub fn is_generator() -> bool {
     let env = ContextStack::current();
-
-    #[cfg(all(not(debug_assertions), any(windows, target_os = "macos")))]
-    {
-        compiler_fence(Ordering::SeqCst);
-    }
 
     // SAFETY: `env.root` points to the leaked thread root. Reading `child`
     // through the raw pointer avoids creating an aliasing `&mut` to the root.
@@ -390,23 +330,9 @@ pub fn is_generator() -> bool {
 
 /// get the current context local data
 /// only coroutine support local data
-// Conditional inline hint for the macOS/Windows release workaround (see `current`).
-#[cfg_attr(
-    all(not(debug_assertions), any(windows, target_os = "macos")),
-    inline(never)
-)]
-#[cfg_attr(
-    not(all(not(debug_assertions), any(windows, target_os = "macos"))),
-    inline
-)]
+#[inline]
 pub fn get_local_data() -> *mut u8 {
     let env = ContextStack::current();
-
-    #[cfg(all(not(debug_assertions), any(windows, target_os = "macos")))]
-    {
-        compiler_fence(Ordering::SeqCst);
-    }
-
     env.co_ctx().map_or(ptr::null_mut(), |ctx| ctx.local_data)
 }
 

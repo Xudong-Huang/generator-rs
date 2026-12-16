@@ -29,7 +29,7 @@ use std::thread;
 /// usable stack; these are not part of the requested size.
 pub const DEFAULT_STACK_SIZE: usize = 0x8000 / std::mem::size_of::<usize>();
 
-#[inline]
+#[inline(always)]
 pub(crate) fn unlikely(b: bool) -> bool {
     if b {
         std::hint::cold_path()
