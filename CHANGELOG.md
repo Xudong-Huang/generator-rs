@@ -30,11 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Windows stack overflows from recursive code (not only direct guard-page
   accesses) are now caught and reported as `Error::StackErr`. Each Windows
-  generator stack reserves a two-page stack guarantee region below the guard
+  generator stack reserves a one-page stack guarantee region below the guard
   page, so the kernel can deliver `EXCEPTION_STACK_OVERFLOW` and run the
   vectored handler instead of terminating the process before the handler is
   reached. The guard page uses `PAGE_READWRITE | PAGE_GUARD` like a Windows
-  thread stack, while the guarantee pages below it stay `PAGE_READWRITE` so
+  thread stack, while the guarantee page below it stays `PAGE_READWRITE` so
   the handler can use the overflowed stack without hitting another guard
   page. The Windows overflow tests (nested, repeated and caught overflows)
   are now enabled.

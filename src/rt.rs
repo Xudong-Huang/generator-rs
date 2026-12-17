@@ -533,7 +533,7 @@ mod test {
                 let mut g = Gn::new_scoped(move |_s: Scope<(), ()>| {
                     let guard = super::guard::current();
                     // The guard page is the page directly below the usable
-                    // stack; the pages below it are writable stack guarantee
+                    // stack; the page below it is writable stack guarantee
                     // space for the overflow handler.
                     let guard_page = guard.start + crate::stack::sys::guard_size()
                         - crate::stack::sys::page_size();

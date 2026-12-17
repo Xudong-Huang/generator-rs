@@ -3,7 +3,7 @@
 //! Each generator runs on its own mapped stack. The mapping is the requested
 //! size (rounded up to whole pages) plus a guard region at its low end: one
 //! guard page (`PROT_NONE` on Unix, `PAGE_GUARD` on Windows) and, on Windows,
-//! the stack guarantee pages Windows uses to deliver a stack-overflow
+//! the stack guarantee page Windows uses to deliver a stack-overflow
 //! exception. [`Stack::begin`] is the first usable address above it, and the
 //! stack grows downwards from the mapping's high end towards that guard
 //! region.

@@ -10,20 +10,20 @@
 //!   +------------------------------------------+  <- Stack::begin(), TEB StackLimit
 //!   | guard page                               |  PAGE_READWRITE | PAGE_GUARD
 //!   +------------------------------------------+
-//!   | stack guarantee pages (STACK_GUARANTEE)  |  PAGE_READWRITE
+//!   | stack guarantee page (STACK_GUARANTEE)   |  PAGE_READWRITE
 //!   +------------------------------------------+  <- TEB DeallocationStack, mapping base
 //! low addresses
 //! ```
 //!
 //! The guard region below `Stack::begin()` is one guard page plus the stack
-//! guarantee pages. Only the page directly below `Stack::begin()` is marked
+//! guarantee page. Only the page directly below `Stack::begin()` is marked
 //! `PAGE_GUARD`; it catches the overflow and is cleared by the kernel when it
-//! delivers `EXCEPTION_STACK_OVERFLOW`. The guarantee pages below it remain
-//! writable so the exception dispatcher and the vectored exception handler
-//! can run on the overflowed stack without hitting another guard page (the
-//! same role as an alternate signal stack on Unix). `DeallocationStack` is
-//! anchored at the mapping base so the stack cannot grow into the guarantee
-//! region during normal execution.
+//! delivers `EXCEPTION_STACK_OVERFLOW`, which makes it writable for the
+//! exception dispatcher and the vectored exception handler. The guarantee
+//! page below it remains writable so they can keep running on the overflowed
+//! stack without hitting another guard page (the same role as an alternate
+//! signal stack on Unix). `DeallocationStack` is anchored at the mapping base
+//! so the stack cannot grow into the guarantee region during normal execution.
 
 use std::io;
 use std::mem;
@@ -54,10 +54,12 @@ pub mod overflow;
 /// Windows delivers a stack-overflow exception on the overflowed stack, using
 /// a stack guarantee region to run the exception dispatcher and vectored
 /// handlers. The dispatcher itself takes about 3 KiB for `CONTEXT`,
-/// `EXCEPTION_RECORD` and its frames, so two pages (the smallest size that
-/// leaves a useful margin for the handler) is enough; Rust's own runtime asks
-/// for 0x5000 because its handler formats a message.
-const STACK_GUARANTEE: usize = 0x2000;
+/// `EXCEPTION_RECORD` and its frames. The kernel clears the guard page above
+/// this region when it delivers the exception, but the faulting stack pointer
+/// can already be near the bottom of that page (a large frame), so one
+/// guarantee page below it leaves a margin for the handler; Rust's own
+/// runtime asks for 0x5000 because its handler formats a message.
+const STACK_GUARANTEE: usize = 0x1000;
 
 /// Size of the stack guarantee region in bytes, rounded up to whole pages so
 /// the guarded region stays page aligned.
@@ -66,9 +68,9 @@ fn guarantee_size() -> usize {
 }
 
 /// Size of the guard region below the usable stack: one guard page plus the
-/// stack guarantee pages.
+/// stack guarantee page.
 ///
-/// The guard page detects the overflow, and the guarantee pages give Windows
+/// The guard page detects the overflow, and the guarantee page gives Windows
 /// room to deliver the exception and run its handlers once the stack is
 /// exhausted (the same role as an alternate signal stack on Unix).
 pub fn guard_size() -> usize {
@@ -105,7 +107,7 @@ pub unsafe fn protect_stack(stack: &SysStack) -> io::Result<SysStack> {
 
     // Only the page directly below the usable stack is a guard page. A stack
     // overflow faults on it, and the kernel clears the guard bit when it
-    // delivers the stack-overflow exception; the guarantee pages below stay
+    // delivers the stack-overflow exception; the guarantee page below stays
     // writable so the exception dispatcher and the handler can run on the
     // overflowed stack.
     let guard_page = stack.bottom().cast::<u8>().add(guarantee).cast::<c_void>();
@@ -151,7 +153,7 @@ pub fn min_stack_size() -> usize {
 }
 
 // Windows does not seem to provide a stack limit API. Leave room for the
-// stack guarantee pages that `allocate_stack` adds to the requested size.
+// stack guarantee page that `allocate_stack` adds to the requested size.
 pub fn max_stack_size() -> usize {
     usize::MAX - guarantee_size()
 }
