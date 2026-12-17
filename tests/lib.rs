@@ -795,12 +795,7 @@ fn test_nested_stack_overflow() {
     ));
 }
 
-// Not run on macOS x86_64: the handler still leaves the alternate signal
-// stack by switching context there.
-#[cfg(all(
-    not(target_os = "fuchsia"),
-    not(all(target_os = "macos", target_arch = "x86_64"))
-))]
+#[cfg(not(target_os = "fuchsia"))]
 #[test]
 fn test_repeated_stack_overflow_on_one_thread() {
     use std::panic::{catch_unwind, AssertUnwindSafe};

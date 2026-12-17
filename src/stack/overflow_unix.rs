@@ -106,7 +106,7 @@ unsafe extern "C" fn signal_handler(
     let context = ContextStack::current().top();
     // An overflow that was already reported for this stack can only come from
     // the trampoline below: do not send it there a second time.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(target_os = "macos")]
     let first_overflow = !context.overflowed;
     // Only record the overflow here: this is a signal handler running on the
     // faulting thread, which may hold the allocator lock, so it must not
@@ -114,7 +114,7 @@ unsafe extern "C" fn signal_handler(
     // the parent stack.
     context.overflowed = true;
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(target_os = "macos")]
     if first_overflow && return_to_trampoline(ctx, &stack_guard) {
         return;
     }
@@ -130,7 +130,7 @@ unsafe extern "C" fn signal_handler(
 }
 
 /// How much of the overflowed stack the trampoline may use, at most.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
 const TRAMPOLINE_STACK_SIZE: usize = 16 * 1024;
 
 /// Make the signal handler return into [`overflow_trampoline`] instead of
@@ -150,7 +150,7 @@ const TRAMPOLINE_STACK_SIZE: usize = 16 * 1024;
 /// own state sits at the top of the stack and is not touched.
 ///
 /// Returns `false`, changing nothing, if the context cannot be rewritten.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
 unsafe fn return_to_trampoline(ctx: *mut libc::c_void, stack_guard: &guard::Guard) -> bool {
     let ucontext = ctx as *mut libc::ucontext_t;
     if ucontext.is_null() || (*ucontext).uc_mcontext.is_null() {
@@ -160,19 +160,40 @@ unsafe fn return_to_trampoline(ctx: *mut libc::c_void, stack_guard: &guard::Guar
     // `stack_guard` is the guard page followed by the usable stack
     let bottom = stack_guard.start + crate::stack::sys::page_size();
     let size = stack_guard.end.saturating_sub(bottom);
-    let sp = (bottom + (size / 2).min(TRAMPOLINE_STACK_SIZE)) & !0xf;
+    let top = (bottom + (size / 2).min(TRAMPOLINE_STACK_SIZE)) & !0xf;
 
     let state = &mut (*(*ucontext).uc_mcontext).__ss;
-    state.__sp = sp as u64;
-    state.__pc = overflow_trampoline as *const () as usize as u64;
-    state.__fp = 0;
-    state.__lr = 0;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        state.__sp = top as u64;
+        state.__pc = overflow_trampoline as *const () as usize as u64;
+        state.__fp = 0;
+        state.__lr = 0;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Like a freshly called function, enter the trampoline with rsp at
+        // 8 mod 16 so its prologue restores the SysV ABI alignment. Leave a
+        // zero word where a return address would be so stack walks stop there.
+        let word = std::mem::size_of::<usize>();
+        if top < bottom + 2 * word {
+            return false;
+        }
+        let sp = top - word;
+        std::ptr::write(sp as *mut usize, 0);
+        state.__rsp = sp as u64;
+        state.__rip = overflow_trampoline as *const () as usize as u64;
+        state.__rbp = 0;
+    }
+
     true
 }
 
 /// Where a generator that overflowed its stack continues after the signal
 /// handler has returned: yield to the parent and never come back.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
 extern "C" fn overflow_trampoline() -> ! {
     yield_now();
 

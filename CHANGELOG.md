@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::StackErr` while running on the faulting thread; they only record
   the overflow, and `resume_gen` creates the error after switching back to
   the parent stack.
+- Repeated stack overflows on one thread are now caught on macOS x86_64 as
+  well. The overflow handler returns into a trampoline on the lower part of
+  the abandoned stack that yields to the parent, so macOS clears its
+  per-thread alternate-signal-stack flag just as on macOS aarch64.
 - Windows stack overflows from recursive code (not only direct guard-page
   accesses) are now caught and reported as `Error::StackErr`. Each Windows
   generator stack reserves a one-page stack guarantee region below the guard
