@@ -839,6 +839,72 @@ fn test_caught_stack_overflow_drops_cleanly() {
     drop(g);
 }
 
+#[cfg(not(target_os = "fuchsia"))]
+#[test]
+fn test_reinit_after_stack_overflow() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let mut g = Gn::new_scoped_opt(PANIC_TEST_STACK_SIZE, |_s: Scope<(), usize>| {
+        overflow_stack(0)
+    });
+
+    let result = catch_unwind(AssertUnwindSafe(|| g.next()));
+    assert!(matches!(
+        result.map_err(|err| *err.downcast::<Error>().unwrap()),
+        Err(Error::StackErr)
+    ));
+    assert!(g.is_overflowed());
+
+    // Re-initializing an overflowed generator must clear the overflow state
+    // and restore the stack bookkeeping (including the usage sentinel), so the
+    // new body runs and unwinds like on a fresh generator.
+    let dropped = Arc::new(AtomicBool::new(false));
+    let dropped_in_body = dropped.clone();
+    g.scoped_init(move |mut s: Scope<(), usize>| {
+        struct SetOnDrop(Arc<AtomicBool>);
+        impl Drop for SetOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let _guard = SetOnDrop(dropped_in_body);
+        s.yield_with(1);
+        2
+    });
+    assert!(!g.is_overflowed());
+    assert_eq!(g.next(), Some(1));
+    assert!(!dropped.load(Ordering::SeqCst));
+
+    // Dropping the suspended re-initialized generator still force-unwinds the
+    // new body (it must not take the "already overflowed" shortcut), and the
+    // drop-time usage check must not report a stale overflow.
+    drop(g);
+    assert!(dropped.load(Ordering::SeqCst));
+
+    // Reusing the stack must also re-arm the guard page (Windows clears its
+    // protection when delivering the overflow exception): a later run that
+    // overflows must be caught again.
+    let mut g = Gn::new_scoped_opt(PANIC_TEST_STACK_SIZE, |_s: Scope<(), usize>| {
+        overflow_stack(0)
+    });
+    let result = catch_unwind(AssertUnwindSafe(|| g.next()));
+    assert!(matches!(
+        result.map_err(|err| *err.downcast::<Error>().unwrap()),
+        Err(Error::StackErr)
+    ));
+    g.scoped_init(|_s: Scope<(), usize>| overflow_stack(0));
+    let result = catch_unwind(AssertUnwindSafe(|| g.next()));
+    assert!(matches!(
+        result.map_err(|err| *err.downcast::<Error>().unwrap()),
+        Err(Error::StackErr)
+    ));
+    assert!(g.is_overflowed());
+    drop(g);
+}
+
 #[test]
 fn test_scope_gen() {
     // now we can even deduce the input para type

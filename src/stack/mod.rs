@@ -217,6 +217,11 @@ impl<T> StackBox<T> {
         block_header(self.ptr.as_ptr().cast())
     }
 
+    /// The stack bump offset just after this block was allocated.
+    pub(crate) fn end_offset(&self) -> usize {
+        unsafe { (*self.header_ptr()).end_offset }
+    }
+
     // get the stack ptr
     pub(crate) fn as_ptr(&self) -> *mut T {
         self.ptr.as_ptr()
@@ -581,6 +586,8 @@ struct StackMem {
     // an overflow abandoned the running frames without unwinding them, so
     // allocations made by the body are still reserved
     abandoned: Cell<bool>,
+    // whether `Stack::new` requested exact usage tracking for this stack
+    track_usage: bool,
 }
 
 #[cfg(test)]
@@ -632,30 +639,34 @@ impl Stack {
                 buf,
                 offset: Cell::new(0),
                 abandoned: Cell::new(false),
+                track_usage,
             }),
         };
 
-        // Full tracking touches every stack page, so only do it when
-        // requested; otherwise sample the bottom words, which is enough to
-        // notice a stack that grew all the way down.
-        let count = if track_usage {
-            stk.size()
+        stk.fill_sentinel();
+        stk
+    }
+
+    /// Fill the bottom sentinel words used by [`get_used_size`](Self::get_used_size).
+    ///
+    /// Full tracking touches every stack page, so only do it when requested;
+    /// otherwise sample the bottom words, which is enough to notice a stack
+    /// that grew all the way down. Filling whole words (instead of raw bytes)
+    /// keeps the written pattern identical to what `get_used_size` compares
+    /// against, on any word size/endianness.
+    fn fill_sentinel(&self) {
+        let count = if self.mem.track_usage {
+            self.size()
         } else {
             STACK_USAGE_SAMPLE
         };
-
-        // fill the bottom `count` words with the sentinel word. Filling whole
-        // words (instead of raw bytes) keeps the written pattern identical to
-        // what `get_used_size` compares against, on any word size/endianness.
         unsafe {
-            let mut p = stk.mem.buf.bottom.cast::<usize>();
+            let mut p = self.mem.buf.bottom.cast::<usize>();
             for _ in 0..count {
                 p.write(STACK_SENTINEL);
                 p = p.offset(1);
             }
         }
-
-        stk
     }
 
     /// Estimate how many words of the stack were used.
@@ -724,6 +735,25 @@ impl Stack {
     /// skipped when the stack's blocks are dropped.
     pub(crate) fn abandon(&self) {
         self.mem.abandoned.set(true);
+    }
+
+    /// Reset the bookkeeping after a stack overflow, when the generator is
+    /// re-initialized with a new body.
+    ///
+    /// An overflow abandoned the running frames without unwinding them, so the
+    /// functor block allocated by `init_code` is still reserved and the usage
+    /// sentinel at the bottom of the stack may have been overwritten. Restore
+    /// the bump allocator to `offset` (the end of the context block, freeing
+    /// the leaked functor block), refill the sentinel, and clear the abandoned
+    /// marker so later LIFO checks and usage reporting work again.
+    pub(crate) fn reset_after_overflow(&self, offset: usize) {
+        self.fill_sentinel();
+        // Windows clears the guard page protection when it delivers the
+        // overflow exception; restore it so the reused stack can catch a
+        // later overflow too.
+        unsafe { sys::rearm_guard(&self.mem.buf) }.expect("failed to rearm stack guard");
+        self.mem.offset.set(offset);
+        self.mem.abandoned.set(false);
     }
 }
 

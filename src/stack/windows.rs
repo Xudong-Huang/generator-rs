@@ -129,6 +129,29 @@ pub unsafe fn deallocate_stack(ptr: *mut c_void, _: usize) {
     let _ = VirtualFree(ptr, 0, MEM_RELEASE as u32);
 }
 
+/// Re-arm the guard page of a stack whose generator is being re-initialized.
+///
+/// Windows clears the `PAGE_GUARD` bit on the guard page when it delivers
+/// `EXCEPTION_STACK_OVERFLOW`, so a reused stack would no longer fault there
+/// on its next overflow. Restore the protection that `protect_stack` set for
+/// the page directly below the usable stack.
+pub unsafe fn rearm_guard(stack: &SysStack) -> io::Result<()> {
+    let page_size = page_size();
+    let mut old_prot = mem::zeroed();
+    let guard_page = stack.bottom().cast::<u8>().sub(page_size).cast::<c_void>();
+    if VirtualProtect(
+        guard_page,
+        page_size,
+        (PAGE_READWRITE | PAGE_GUARD) as u32,
+        &mut old_prot,
+    ) == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn page_size() -> usize {
     static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 

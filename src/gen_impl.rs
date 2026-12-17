@@ -516,6 +516,17 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         self.ret = None;
         self.context.err = None;
 
+        if self.context.overflowed {
+            // The previous run overflowed and its frames were abandoned.
+            // Reset the stack bookkeeping so the new run starts from the same
+            // state as a fresh generator: reclaim the functor block left
+            // reserved by the abandoned frames, restore the usage sentinel
+            // (which the overflow overwrote), and clear the overflow flag.
+            let offset = self.context.end_offset();
+            self.stack.reset_after_overflow(offset);
+            self.context.overflowed = false;
+        }
+
         &mut self.ret as *mut _
     }
 
@@ -604,6 +615,13 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         // comes back, check the panic status
         // this would propagate the panic until root context
         // if it's a coroutine just stop propagate
+        if self.context.overflowed {
+            // The signal/exception handler only records the overflow, since
+            // it cannot allocate on the faulting thread. Build the error here,
+            // back on the parent stack, and deliver it like any other error.
+            self.context.err = Some(Box::new(Error::StackErr));
+        }
+
         if !self.context.local_data.is_null() {
             return;
         }

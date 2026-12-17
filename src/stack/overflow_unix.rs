@@ -108,7 +108,10 @@ unsafe extern "C" fn signal_handler(
     // the trampoline below: do not send it there a second time.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let first_overflow = !context.overflowed;
-    context.err = Some(Box::new(crate::Error::StackErr));
+    // Only record the overflow here: this is a signal handler running on the
+    // faulting thread, which may hold the allocator lock, so it must not
+    // allocate. `resume_gen` builds `Error::StackErr` after switching back to
+    // the parent stack.
     context.overflowed = true;
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

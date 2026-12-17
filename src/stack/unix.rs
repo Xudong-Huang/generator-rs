@@ -72,6 +72,14 @@ pub unsafe fn deallocate_stack(ptr: *mut c_void, size: usize) {
     libc::munmap(ptr, size);
 }
 
+/// Re-arm the guard page of a stack whose generator is being re-initialized.
+///
+/// The Unix guard page is `PROT_NONE` and stays that way when a signal is
+/// delivered, so there is nothing to restore.
+pub unsafe fn rearm_guard(_stack: &SysStack) -> io::Result<()> {
+    Ok(())
+}
+
 pub fn page_size() -> usize {
     static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 

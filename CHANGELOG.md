@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Re-initializing an overflowed generator with `init_code` or `scoped_init`
+  now clears the overflow state and resets the stack bookkeeping (restoring
+  the usage sentinel, reclaiming the functor block left reserved by the
+  abandoned frames, and re-arming the guard page), so the new body behaves
+  like one on a fresh generator.
+- The stack-overflow signal and exception handlers no longer allocate
+  `Error::StackErr` while running on the faulting thread; they only record
+  the overflow, and `resume_gen` creates the error after switching back to
+  the parent stack.
 - Windows stack overflows from recursive code (not only direct guard-page
   accesses) are now caught and reported as `Error::StackErr`. Each Windows
   generator stack reserves a one-page stack guarantee region below the guard
