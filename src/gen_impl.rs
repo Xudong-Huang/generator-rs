@@ -246,6 +246,12 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
         self.gen.is_done()
     }
 
+    /// whether the generator stack has overflowed
+    #[inline]
+    pub fn is_overflowed(&self) -> bool {
+        self.gen.context.overflowed
+    }
+
     /// Get the stack total size and used size, in `usize` words.
     ///
     /// `used` is exact only when the generator was created with an odd stack
@@ -821,6 +827,7 @@ mod test {
         }
 
         let mut g = Gn::<()>::new_opt(16, || exhaust(0));
+        assert!(!g.is_overflowed());
 
         let result = catch_unwind(AssertUnwindSafe(|| g.next()));
         assert!(result.is_err());
@@ -831,6 +838,6 @@ mod test {
 
         // the handler must remember that it reported the overflow, so that
         // dropping the generator does not panic a second time
-        assert!(g.gen.context.overflowed);
+        assert!(g.is_overflowed());
     }
 }

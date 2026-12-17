@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `GeneratorObj::is_overflowed` reports whether the generator's stack has
+  overflowed.
+
 ### Changed
 
 - The x86 Windows register context stores its registers in named fields
