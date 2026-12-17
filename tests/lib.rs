@@ -7,7 +7,10 @@ use generator::*;
 
 // Exhausts the current stack without relying on tail-call optimization, so
 // release builds cannot turn it into a loop.
-#[cfg(not(target_os = "fuchsia"))]
+#[cfg(not(any(
+    target_os = "fuchsia",
+    all(target_os = "macos", target_arch = "x86_64")
+)))]
 #[inline(never)]
 fn overflow_stack(n: usize) -> usize {
     let buf = [0u8; 512];
@@ -17,6 +20,40 @@ fn overflow_stack(n: usize) -> usize {
     }
     let r = overflow_stack(n + 1);
     std::hint::black_box(r.wrapping_add(buf[0] as usize))
+}
+
+// On macOS x86_64 the tests run under Rosetta on arm64 runners. Rosetta
+// aborts with "unexpectedly need to EmulateForward on a synchronous
+// exception" when the guard-page fault lands on a compiler-generated push in
+// the function prologue. Touch each frame with an explicit store instead, so
+// the fault is always a plain memory write. The frame is 520 bytes plus the
+// 8-byte return-address slot pushed by `call` (528 bytes per recursion).
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+std::arch::global_asm!(
+    ".text",
+    ".globl _overflow_stack_raw",
+    ".p2align 4",
+    "_overflow_stack_raw:",
+    "sub rsp, 520",
+    "mov byte ptr [rsp - 8], 0",
+    "cmp rdi, -1",
+    "je L_overflow_stack_done",
+    "inc rdi",
+    "call _overflow_stack_raw",
+    "L_overflow_stack_done:",
+    "add rsp, 520",
+    "xor eax, eax",
+    "ret",
+);
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+extern "C" {
+    fn overflow_stack_raw(n: usize) -> usize;
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn overflow_stack(n: usize) -> usize {
+    unsafe { overflow_stack_raw(n) }
 }
 
 // Panic messages are formatted, and backtraced when `RUST_BACKTRACE` is set,
