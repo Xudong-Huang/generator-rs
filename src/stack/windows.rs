@@ -10,17 +10,17 @@
 //!   +------------------------------------------+  <- Stack::begin(), TEB StackLimit
 //!   | guard page                               |  PAGE_READWRITE | PAGE_GUARD
 //!   +------------------------------------------+
-//!   | stack guarantee page (STACK_GUARANTEE)   |  PAGE_READWRITE
+//!   | stack guarantee pages (STACK_GUARANTEE)  |  PAGE_READWRITE
 //!   +------------------------------------------+  <- TEB DeallocationStack, mapping base
 //! low addresses
 //! ```
 //!
 //! The guard region below `Stack::begin()` is one guard page plus the stack
-//! guarantee page. Only the page directly below `Stack::begin()` is marked
+//! guarantee pages. Only the page directly below `Stack::begin()` is marked
 //! `PAGE_GUARD`; it catches the overflow and is cleared by the kernel when it
 //! delivers `EXCEPTION_STACK_OVERFLOW`, which makes it writable for the
 //! exception dispatcher and the vectored exception handler. The guarantee
-//! page below it remains writable so they can keep running on the overflowed
+//! pages below it remain writable so they can keep running on the overflowed
 //! stack without hitting another guard page (the same role as an alternate
 //! signal stack on Unix). `DeallocationStack` is anchored at the mapping base
 //! so the stack cannot grow into the guarantee region during normal execution.
@@ -53,13 +53,15 @@ pub mod overflow;
 ///
 /// Windows delivers a stack-overflow exception on the overflowed stack, using
 /// a stack guarantee region to run the exception dispatcher and vectored
-/// handlers. The dispatcher itself takes about 3 KiB for `CONTEXT`,
-/// `EXCEPTION_RECORD` and its frames. The kernel clears the guard page above
-/// this region when it delivers the exception, but the faulting stack pointer
-/// can already be near the bottom of that page (a large frame), so one
-/// guarantee page below it leaves a margin for the handler; Rust's own
-/// runtime asks for 0x5000 because its handler formats a message.
-const STACK_GUARANTEE: usize = 0x1000;
+/// handlers. The dispatcher saves the faulting thread's full XSTATE area on
+/// that stack on CPUs that enable extended state: AVX-512 adds ~2.5 KiB and
+/// AMX (XCR0 bits 17-18, common on newer Xeon hosts) grows the XSAVE area to
+/// 0x2b00 bytes, which alone exceeds the 8 KiB a single guard and guarantee
+/// page provide and kills the process with `STATUS_STACK_OVERFLOW` before any
+/// handler runs. Match Rust's own runtime (`SetThreadStackGuarantee(0x5000)`)
+/// so the dispatcher plus a debug-build handler fit even when the faulting
+/// stack pointer is at the bottom of the usable stack.
+const STACK_GUARANTEE: usize = 0x5000;
 
 /// Size of the stack guarantee region in bytes, rounded up to whole pages so
 /// the guarded region stays page aligned.
@@ -68,9 +70,9 @@ fn guarantee_size() -> usize {
 }
 
 /// Size of the guard region below the usable stack: one guard page plus the
-/// stack guarantee page.
+/// stack guarantee pages.
 ///
-/// The guard page detects the overflow, and the guarantee page gives Windows
+/// The guard page detects the overflow, and the guarantee pages give Windows
 /// room to deliver the exception and run its handlers once the stack is
 /// exhausted (the same role as an alternate signal stack on Unix).
 pub fn guard_size() -> usize {
@@ -107,7 +109,7 @@ pub unsafe fn protect_stack(stack: &SysStack) -> io::Result<SysStack> {
 
     // Only the page directly below the usable stack is a guard page. A stack
     // overflow faults on it, and the kernel clears the guard bit when it
-    // delivers the stack-overflow exception; the guarantee page below stays
+    // delivers the stack-overflow exception; the guarantee pages below stay
     // writable so the exception dispatcher and the handler can run on the
     // overflowed stack.
     let guard_page = stack.bottom().cast::<u8>().add(guarantee).cast::<c_void>();
