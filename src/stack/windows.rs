@@ -10,7 +10,7 @@
 //!   +------------------------------------------+  <- Stack::begin(), TEB StackLimit
 //!   | guard page                               |  PAGE_READWRITE | PAGE_GUARD
 //!   +------------------------------------------+
-//!   | stack guarantee pages (STACK_GUARANTEE)  |  PAGE_READWRITE
+//!   | stack guarantee pages                    |  PAGE_READWRITE
 //!   +------------------------------------------+  <- TEB DeallocationStack, mapping base
 //! low addresses
 //! ```
@@ -24,6 +24,10 @@
 //! stack without hitting another guard page (the same role as an alternate
 //! signal stack on Unix). `DeallocationStack` is anchored at the mapping base
 //! so the stack cannot grow into the guarantee region during normal execution.
+//!
+//! The size of the guarantee region adapts to the CPU's XSAVE area, which the
+//! exception dispatcher saves on the overflowed stack: one guarantee page on
+//! CPUs without AVX-512, two with AVX-512, and four with AMX.
 
 use std::io;
 use std::mem;
@@ -49,24 +53,59 @@ use super::SysStack;
 #[path = "overflow_windows.rs"]
 pub mod overflow;
 
+/// Stack bytes needed below the faulting stack pointer beyond the CPU's XSAVE
+/// area: the cleared guard page margin, the exception dispatcher's frames, and
+/// a debug-build handler. Tuned so a baseline x64 CPU (XSAVE area 0x340 bytes)
+/// keeps the original two-page guard region: one guard page plus one guarantee
+/// page.
+const STACK_DISPATCH_OVERHEAD: usize = 0x1c00;
+
+/// Size of the CPU's XSAVE area for the features enabled in XCR0, or 0 if
+/// extended state is unavailable.
+fn xstate_size() -> usize {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::{__cpuid, __cpuid_count};
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::{__cpuid, __cpuid_count};
+
+        static XSTATE_SIZE: AtomicUsize = AtomicUsize::new(0);
+        let cached = XSTATE_SIZE.load(Ordering::Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+
+        // CPUID leaf 0xD subleaf 0 EBX is the size in bytes of the XSAVE
+        // area required by the features enabled in XCR0.
+        let size = if __cpuid(0).eax >= 0xd {
+            __cpuid_count(0xd, 0).ebx as usize
+        } else {
+            0
+        };
+        XSTATE_SIZE.store(size, Ordering::Relaxed);
+        size
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        0
+    }
+}
+
 /// Bytes of stack guarantee reserved below the guard page.
 ///
-/// Windows delivers a stack-overflow exception on the overflowed stack, using
-/// a stack guarantee region to run the exception dispatcher and vectored
-/// handlers. The dispatcher saves the faulting thread's full XSTATE area on
-/// that stack on CPUs that enable extended state: AVX-512 adds ~2.5 KiB and
-/// AMX (XCR0 bits 17-18, common on newer Xeon hosts) grows the XSAVE area to
-/// 0x2b00 bytes, which alone exceeds the 8 KiB a single guard and guarantee
-/// page provide and kills the process with `STATUS_STACK_OVERFLOW` before any
-/// handler runs. Match Rust's own runtime (`SetThreadStackGuarantee(0x5000)`)
-/// so the dispatcher plus a debug-build handler fit even when the faulting
-/// stack pointer is at the bottom of the usable stack.
-const STACK_GUARANTEE: usize = 0x5000;
-
-/// Size of the stack guarantee region in bytes, rounded up to whole pages so
-/// the guarded region stays page aligned.
+/// Windows delivers a stack-overflow exception on the overflowed stack, where
+/// the exception dispatcher saves the faulting thread's XSAVE area. That area
+/// is 0x340 bytes on baseline x64 CPUs, ~0x980-0xa80 with AVX-512, and 0x2b00
+/// with AMX (XCR0 bits 17-18, common on newer Xeon hosts). Size the guard
+/// region for the CPU's XSAVE area plus dispatch overhead, rounded up to whole
+/// pages, so the region stays page aligned and always includes at least one
+/// writable guarantee page below the guard page.
 fn guarantee_size() -> usize {
-    STACK_GUARANTEE.next_multiple_of(page_size())
+    let page = page_size();
+    let needed = xstate_size().saturating_add(STACK_DISPATCH_OVERHEAD);
+    let guard = needed.next_multiple_of(page).max(page * 2);
+    guard - page
 }
 
 /// Size of the guard region below the usable stack: one guard page plus the
