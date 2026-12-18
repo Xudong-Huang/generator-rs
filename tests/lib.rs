@@ -746,19 +746,6 @@ fn test_yield_from_send_type_miss_match() {
     assert!(g.is_done());
 }
 
-// windows has it's own check, this test would make the app abort
-// #[test]
-// #[should_panic]
-// fn test_stack_overflow() {
-//     // here the stack size is not big enough
-//     // and will panic when get detected in drop
-//     let clo = || {
-//         let big_data = [0usize; 0x400];
-//         println!("this would overflow the stack, {}", big_data[100]);
-//     };
-//     Gn::<()>::new_opt(clo, 10);
-// }
-
 #[test]
 #[should_panic(expected = "allocation exceeds stack")]
 fn test_stack_box_oversized_functor_panics() {

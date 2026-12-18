@@ -127,19 +127,28 @@ fn unbound_slot(msg: &str) -> ! {
 }
 
 /// generator context
+///
+/// Fields are ordered for the hot yield/resume paths. Coroutines (for example
+/// the MAY crate, which uses the non-scoped API) touch `parent`, `para`, `ret`,
+/// `_ref` and `local_data` on every yield in addition to `regs`, so those
+/// follow `regs`. On x86_64 Unix they fill the cache line after the register
+/// context exactly (`child` takes the remaining word), while on Windows no
+/// field straddles a cache line. `err` is checked when a generator resumes,
+/// and `stack_guard`/`overflowed` are only used by the overflow handler and
+/// drop path, so they come last.
 #[repr(C)]
 #[repr(align(128))]
 pub struct Context {
     /// generator regs context
     pub regs: RegContext,
-    /// child context
-    child: *mut Context,
     /// parent context
     pub parent: *mut Context,
     /// passed in para for send
     para: Slot,
     /// this is just a buffer for the return value
     ret: Slot,
+    /// child context
+    child: *mut Context,
     /// track generator ref, yield will -1, send will +1
     ///
     /// The low bits hold the run state, see `REF_IDLE`/`REF_ACTIVE`/
@@ -166,13 +175,13 @@ impl Context {
     pub fn new() -> Context {
         Context {
             regs: RegContext::empty(),
+            parent: ptr::null_mut(),
             para: Slot::UNBOUND,
             ret: Slot::UNBOUND,
-            _ref: REF_ACTIVE, // not idle: nothing has been installed yet
-            err: None,
             child: ptr::null_mut(),
-            parent: ptr::null_mut(),
+            _ref: REF_ACTIVE, // not idle: nothing has been installed yet
             local_data: ptr::null_mut(),
+            err: None,
             stack_guard: (0, 0),
             overflowed: false,
         }

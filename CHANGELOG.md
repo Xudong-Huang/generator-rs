@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slot is `None` rather than a zeroed fat pointer, and binding plus the
   type-erased `Option<A>`/`Option<T>` downcast live in one place. Internal
   refactoring with no behavior change.
+- `Context` fields are ordered for the hot yield/resume paths: `parent`,
+  `para`, `ret`, `_ref` and `local_data` follow `regs`, keeping the coroutine
+  path (used by MAY) in the cache line after the register context on x86_64
+  Unix. `err` and the overflow bookkeeping follow; on x86_64 no field straddles
+  a cache line.
 
 ### Fixed
 
