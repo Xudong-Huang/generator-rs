@@ -71,9 +71,22 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
         // parent stack.
         cur.overflowed = true;
 
+        // Resume the parent through the OS's exception return path instead of
+        // calling `yield_now()`. This handler runs inside the exception
+        // dispatcher on the overflowed stack, so swapping contexts out of it
+        // would abandon the dispatcher's frames and per-thread exception
+        // state without unwinding them. On x86 the handler's epilogue also
+        // restores the SEH chain it was entered with (the overflowed
+        // generator's), so the parent would resume with `fs:[0]` still
+        // pointing into the abandoned stack; `context_init` routes through
+        // `seh_resume_trampoline` to reinstall the parent's chain. The
+        // dispatcher's context restore does not update the TEB stack fields
+        // (which the kernel changed while delivering the overflow), so
+        // `context_init` writes those from the parent's saved registers.
+        // Rewriting the CONTEXT and returning CONTINUE_EXECUTION lets ntdll
+        // unwind the dispatcher and resume the parent exactly where its
+        // `swap_registers` call returned.
         context_init(env.pop_context(cur as *mut _), context);
-
-        //yield_now();
 
         EXCEPTION_CONTINUE_EXECUTION
     } else {
