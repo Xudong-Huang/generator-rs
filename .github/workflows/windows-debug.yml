@@ -1,0 +1,84 @@
+﻿name: Windows stack overflow debug
+
+on:
+  push:
+    branches:
+      - tmp/windows-adaptive-guarantee
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  stress:
+    name: Windows-x64 overflow stress (${{ matrix.channel }} / ${{ matrix.cfg.mode }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        channel:
+          - stable
+          - nightly
+        cfg:
+          - mode: probe-sweep
+            probe: "1"
+            sweep: "385"
+            children: "1"
+            iters: "1"
+            test: phase_sweep_overflow_child
+          - mode: light-sweep
+            probe: "light"
+            sweep: "385"
+            children: "5"
+            iters: "1"
+            test: phase_sweep_overflow_child
+          - mode: no-probe-sweep
+            probe: "0"
+            sweep: "385"
+            children: "5"
+            iters: "1"
+            test: phase_sweep_overflow_child
+          - mode: may-children
+            probe: "0"
+            sweep: "385"
+            children: "1000"
+            iters: "1"
+            test: may_style_overflow_children
+
+    env:
+      GENERATOR_OVERFLOW_PROBE: ${{ matrix.cfg.probe }}
+      GENERATOR_OVERFLOW_SWEEP: ${{ matrix.cfg.sweep }}
+      GENERATOR_OVERFLOW_CHILDREN: ${{ matrix.cfg.children }}
+      GENERATOR_OVERFLOW_ITERS: ${{ matrix.cfg.iters }}
+      GENERATOR_OVERFLOW_POOL: "1000"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner info
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List
+          (Get-Item "$env:WINDIR\System32\ntdll.dll").VersionInfo | Select-Object FileVersion,ProductVersion | Format-List
+          $code = 'using System; using System.Runtime.InteropServices; public static class XStateInfo { [DllImport("kernel32.dll")] public static extern ulong GetEnabledXStateFeatures(); }'
+          Add-Type -TypeDefinition $code
+          "xstate=0x{0:x}" -f [XStateInfo]::GetEnabledXStateFeatures()
+
+      - name: Setup Rust toolchain
+        shell: pwsh
+        run: |
+          rustup default ${{ matrix.channel }}
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Build stress tests
+        run: cargo test --test windows_stack_overflow --no-run
+
+      - name: Print CPU info
+        run: cargo test --test windows_stack_overflow print_cpu_info -- --nocapture --test-threads=1
+
+      - name: Run ${{ matrix.cfg.mode }}
+        run: cargo test --test windows_stack_overflow ${{ matrix.cfg.test }} -- --nocapture --test-threads=1
+

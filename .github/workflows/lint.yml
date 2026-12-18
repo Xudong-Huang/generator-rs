@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - tmp/windows-adaptive-guarantee
     paths-ignore:
       - '**.md'
   pull_request:
