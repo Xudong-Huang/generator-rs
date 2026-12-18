@@ -237,6 +237,41 @@ extern "system" fn probe_handler(info: *mut ExceptionPointersRaw) -> i32 {
     0 // EXCEPTION_CONTINUE_SEARCH
 }
 
+/// Minimal probe used to measure the exception dispatcher's stack depth
+/// without changing the outcome: it records the faulting and current stack
+/// pointers and returns CONTINUE_SEARCH without formatting or writing.
+#[inline(never)]
+extern "system" fn light_probe_handler(info: *mut ExceptionPointersRaw) -> i32 {
+    unsafe {
+        let probe_sp: usize;
+        std::arch::asm!("mov {}, rsp", out(reg) probe_sp);
+        let ep = &*info;
+        let fault_sp = *(ep.context_record.add(0x98) as *const usize);
+        let dealloc: usize;
+        std::arch::asm!("mov {0}, gs:[0x1478]", out(reg) dealloc);
+        PROBE_CALLS.fetch_add(1, Ordering::Relaxed);
+        PROBE_MAX_USED.fetch_max(fault_sp.saturating_sub(probe_sp), Ordering::Relaxed);
+        PROBE_MIN_RSP_OFF.fetch_min(probe_sp.saturating_sub(dealloc), Ordering::Relaxed);
+        PROBE_MIN_SP_OFF.fetch_min(fault_sp.saturating_sub(dealloc), Ordering::Relaxed);
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    Off,
+    Light,
+    Verbose,
+}
+
+fn probe_mode() -> ProbeMode {
+    match env::var(PROBE_ENV).ok().as_deref() {
+        Some("0") => ProbeMode::Off,
+        Some("light") => ProbeMode::Light,
+        _ => ProbeMode::Verbose,
+    }
+}
+
 /// Ensure the generator's VEH exists, then put the probe in front of it.
 fn install_probe() {
     // Constructing a generator calls overflow::init_once(), which adds the
@@ -245,15 +280,14 @@ fn install_probe() {
     {
         let _warm: Generator<'static, (), u64> = Gn::<()>::new_opt(16, || 0u64);
     }
-    if probe_enabled() {
-        unsafe {
-            AddVectoredExceptionHandler(1, Some(probe_handler));
-        }
+    let handler = match probe_mode() {
+        ProbeMode::Off => return,
+        ProbeMode::Light => light_probe_handler as VectoredHandler,
+        ProbeMode::Verbose => probe_handler as VectoredHandler,
+    };
+    unsafe {
+        AddVectoredExceptionHandler(1, Some(handler));
     }
-}
-
-fn probe_enabled() -> bool {
-    env::var(PROBE_ENV).ok().as_deref() != Some("0")
 }
 
 fn reset_probe_stats() {
@@ -391,6 +425,37 @@ fn write_progress(args: std::fmt::Arguments) {
     std::io::Write::write_fmt(&mut std::io::stderr(), args)
         .and_then(|_| std::io::Write::flush(&mut std::io::stderr()))
         .ok();
+}
+
+/// Print CPU feature state so job logs can be correlated with stack usage.
+#[test]
+fn print_cpu_info() {
+    let xstate = unsafe { GetEnabledXStateFeatures() };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
+        let leaf0 = __cpuid(0);
+        let leaf1 = __cpuid(1);
+        let leaf7 = if leaf0.eax >= 7 {
+            __cpuid_count(7, 0)
+        } else {
+            std::arch::x86_64::CpuidResult {
+                eax: 0,
+                ebx: 0,
+                ecx: 0,
+                edx: 0,
+            }
+        };
+        let xsave = __cpuid_count(0xd, 0);
+        let xcr0 = _xgetbv(0);
+        println!(
+            "CPU_INFO vendor={:08x}{:08x}{:08x} leaf1_ecx={:#x} leaf1_edx={:#x} leaf7_ebx={:#x} leaf7_ecx={:#x} leaf7_edx={:#x} xsave_ebx={:#x} xcr0={:#x} xstate={xstate:#x}",
+            leaf0.ebx, leaf0.edx, leaf0.ecx, leaf1.ecx, leaf1.edx, leaf7.ebx, leaf7.ecx,
+            leaf7.edx, xsave.ebx, xcr0
+        );
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    println!("CPU_INFO xstate={xstate:#x}");
 }
 
 // ---------------------------------------------------------------------------

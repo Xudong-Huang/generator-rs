@@ -27,6 +27,12 @@ jobs:
             children: "1"
             iters: "1"
             test: phase_sweep_overflow_child
+          - mode: light-sweep
+            probe: "light"
+            sweep: "385"
+            children: "5"
+            iters: "1"
+            test: phase_sweep_overflow_child
           - mode: no-probe-sweep
             probe: "0"
             sweep: "385"
@@ -69,6 +75,9 @@ jobs:
 
       - name: Build stress tests
         run: cargo test --test windows_stack_overflow --no-run
+
+      - name: Print CPU info
+        run: cargo test --test windows_stack_overflow print_cpu_info -- --nocapture --test-threads=1
 
       - name: Run ${{ matrix.cfg.mode }}
         run: cargo test --test windows_stack_overflow ${{ matrix.cfg.test }} -- --nocapture --test-threads=1
