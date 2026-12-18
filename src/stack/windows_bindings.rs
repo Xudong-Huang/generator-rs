@@ -300,7 +300,6 @@ pub struct M128A {
     pub High: LONGLONG,
 }
 pub const MEM_COMMIT: i32 = 4096;
-pub const MEM_DECOMMIT: i32 = 16384;
 pub const MEM_RELEASE: i32 = 32768;
 pub const MEM_RESERVE: i32 = 8192;
 #[cfg(target_arch = "aarch64")]

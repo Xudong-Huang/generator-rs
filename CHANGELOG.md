@@ -9,17 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Windows generator stacks now match the layout Windows gives a thread stack:
-  the page at `DeallocationStack` is reserved but uncommitted, and the guard
-  page plus the stack guarantee page form a contiguous
-  `PAGE_READWRITE | PAGE_GUARD` region directly below the usable stack. When
-  the kernel delivers `EXCEPTION_STACK_OVERFLOW`, it clears `PAGE_GUARD`
-  across the whole guard region and lowers `StackLimit` to its bottom, so the
-  exception dispatcher and the vectored handler run on the overflowed stack
-  with the full region available, and re-arming a reused stack restores the
-  whole guard region. The vectored handler now runs on the abandoned
-  generator frames when the stack is exhausted, so the stack guarantee stays
-  at one page instead of growing per generator.
+- The Windows stack-overflow vectored handler now moves to the abandoned
+  generator frames when the stack is exhausted, so the handler has the whole
+  usable stack instead of only the cleared guard page and the stack guarantee
+  page below it. A new `call_on_stack` trampoline in the x86_64, x86 and
+  aarch64 Windows assembly files switches stacks and restores the original
+  stack before returning; faults higher in the stack stay on the
+  dispatcher's stack, where the unused usable stack below the faulting
+  pointer is already available.
 
 ## [0.8.16] - 2026-12-18
 

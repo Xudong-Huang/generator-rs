@@ -91,6 +91,10 @@ swap_registers:
     jmp qword ptr [rsi + 2*8]
 .seh_endproc
 
+.section .drectve
+.ascii " -export:\"swap_registers\""
+.text
+
 /* int call_on_stack(void *new_sp, int (*f)(void *), void *arg)
  *
  * Calls f(arg) with the stack pointer switched to new_sp, then restores the

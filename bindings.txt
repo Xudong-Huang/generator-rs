@@ -8,7 +8,6 @@
     GetStdHandle
     GetSystemInfo
     MEM_COMMIT
-    MEM_DECOMMIT
     MEM_RELEASE
     MEM_RESERVE
     PAGE_GUARD

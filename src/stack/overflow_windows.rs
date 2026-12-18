@@ -21,13 +21,14 @@ const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
 /// Minimum size of the abandoned frame region above the faulting stack
 /// pointer for the handler to run there.
 ///
-/// When the kernel delivers the overflow it clears the guard region below
-/// `Stack::begin()` (the guard page and the stack guarantee page), giving the
-/// dispatcher up to 0x2000 bytes of stack. Only switch to the abandoned
-/// frames when they give at least that much: a recursive overflow faults at
-/// the bottom of the usable stack, leaving the whole abandoned stack
-/// available, while a fault higher up leaves the unused usable stack below
-/// the faulting SP available.
+/// When the kernel delivers the overflow it clears the guard page and lowers
+/// `StackLimit`, leaving the cleared guard page and the writable stack
+/// guarantee page below `Stack::begin()` (up to 0x2000 bytes) for the
+/// exception dispatcher and handler. Only switch to the abandoned frames when
+/// they give at least that much: a recursive overflow faults at the bottom of
+/// the usable stack, leaving the whole abandoned stack available, while a
+/// fault higher up leaves the unused usable stack below the faulting SP
+/// available.
 const ABANDONED_STACK_MIN: usize = 0x2000;
 
 extern "C" {
@@ -56,11 +57,11 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
     let fault_sp = context.Sp as usize;
 
     // A stack guard-page fault reaches us as EXCEPTION_STACK_OVERFLOW: the
-    // kernel clears PAGE_GUARD across the guard region and delivers the
-    // exception on the overflowed stack, where the cleared guard region gives
-    // the exception dispatcher and this handler room to run. The faulting
-    // stack pointer or address lands in the guard region below
-    // `Stack::begin()`.
+    // kernel clears the guard page and delivers the exception on the
+    // overflowed stack, where the cleared guard page and the writable stack
+    // guarantee page below it give the exception dispatcher and this handler
+    // room to run. The faulting stack pointer or address lands in the guard
+    // region below `Stack::begin()`.
     //
     // An access violation is still accepted as a fallback: on some systems a
     // write to the guard region may be reported this way, and then the

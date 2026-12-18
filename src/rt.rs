@@ -397,9 +397,8 @@ pub mod guard {
 
     pub type Guard = Range<usize>;
 
-    /// The mapped range of the stack that is currently running, from the
-    /// bottom of its guard area (the mapping base on Windows) through the
-    /// usable stack.
+    /// The guard region at the bottom of the stack that is currently running,
+    /// including the usable stack mapped above it.
     ///
     /// This must not allocate: it is called from the signal and exception
     /// handlers, on the faulting thread, which may hold the allocator lock.
@@ -439,8 +438,7 @@ pub mod guard {
         Some((start, end))
     }
 
-    /// The area below the usable stack that is currently running, from the
-    /// mapping base through the guard region.
+    /// The guard region below the stack that is currently running.
     ///
     /// Windows normally reports a fault in the guard region as
     /// `EXCEPTION_STACK_OVERFLOW`. Some systems may still report it as an
@@ -544,9 +542,9 @@ mod test {
             let result = catch_unwind(|| {
                 let mut g = Gn::new_scoped(move |_s: Scope<(), ()>| {
                     let guard = super::guard::current();
-                    // The guard page is the top page of the guard region
-                    // directly below the usable stack; the stack guarantee
-                    // page below it is PAGE_GUARD as well.
+                    // The guard page is the page directly below the usable
+                    // stack; the page below it is writable stack guarantee
+                    // space for the overflow handler.
                     let guard_page = guard.start + crate::stack::sys::guard_size()
                         - crate::stack::sys::page_size();
 
