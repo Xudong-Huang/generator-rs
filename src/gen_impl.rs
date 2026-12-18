@@ -25,7 +25,7 @@ use std::thread;
 ///
 /// The usable stack is rounded up to a multiple of the target's page size,
 /// and requests below one page are rounded up to it. On Windows the stack
-/// mapping also includes the guard page and stack guarantee page below the
+/// mapping also includes the guard page and stack guarantee pages below the
 /// usable stack; these are not part of the requested size.
 pub const DEFAULT_STACK_SIZE: usize = 0x8000 / std::mem::size_of::<usize>();
 

@@ -32,7 +32,7 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
     // A stack guard-page fault reaches us as EXCEPTION_STACK_OVERFLOW: the
     // kernel clears the guard page and delivers the exception on the
     // overflowed stack, where the cleared guard page and the writable stack
-    // guarantee page below it give the exception dispatcher and this handler
+    // guarantee pages below it give the exception dispatcher and this handler
     // room to run. The faulting stack pointer or address lands in the guard
     // region below `Stack::begin()`.
     //

@@ -118,7 +118,7 @@ pub fn initialize_call_frame(
     regs.stack_base = stack.begin() as usize + stack.size() * std::mem::size_of::<usize>();
     regs.stack_limit = stack.begin() as usize;
     // The base of the stack's mapping is the guard region, which includes the
-    // stack guarantee page below the guard page. Pointing DeallocationStack
+    // stack guarantee pages below the guard page. Pointing DeallocationStack
     // at it tells the kernel the stack cannot grow any further, so a
     // guard-page fault is reported as EXCEPTION_STACK_OVERFLOW instead of the
     // kernel sometimes consuming the guard page and retrying the access

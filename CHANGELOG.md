@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Windows generator stacks now reserve a 0x5000-byte stack guarantee region
+  (five pages) below the guard page instead of one page, matching Rust's own
+  thread stacks. On CPUs with AVX-512 or AMX enabled, Windows saves the
+  faulting thread's extended XSTATE area on the overflowed stack while
+  dispatching the exception (the AMX XSAVE area is 0x2b00 bytes); the former
+  8 KiB guard region was too small, so a stack overflow could terminate the
+  process with `STATUS_STACK_OVERFLOW` before the vectored handler ran.
+
 ## [0.8.16] - 2026-12-18
 
 ### Added
