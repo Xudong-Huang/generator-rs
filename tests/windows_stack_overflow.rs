@@ -16,7 +16,7 @@
 //!   GENERATOR_OVERFLOW_ITERS     overflows per may-style child (default 1)
 //!   GENERATOR_OVERFLOW_POOL      pre-created coroutine stacks (default 1000)
 //!   GENERATOR_OVERFLOW_WORKERS   worker threads (default available_parallelism)
-//!   GENERATOR_OVERFLOW_SWEEP     number of stack sizes in the phase sweep (default 375)
+//!   GENERATOR_OVERFLOW_SWEEP     number of stack sizes in the phase sweep (default 385)
 //!   GENERATOR_OVERFLOW_PROBE     set to 0 to skip the diagnostic VEH (default on)
 //!
 //! Child processes are selected with the `child_*` test filter and
@@ -51,6 +51,10 @@ const OVERFLOW_MSG: &str = "coroutine has overflowed its stack";
 static CURRENT_ITER: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_WORDS: AtomicUsize = AtomicUsize::new(0);
 static PROBE_BUSY: AtomicBool = AtomicBool::new(false);
+static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static PROBE_MAX_USED: AtomicUsize = AtomicUsize::new(0);
+static PROBE_MIN_RSP_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+static PROBE_MIN_SP_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Recurse until the stack is exhausted. Each frame is larger than a page and
 /// written once, so the compiler's stack probe reaches the guard page.
@@ -94,6 +98,7 @@ extern "system" {
     fn AddVectoredExceptionHandler(first: u32, handler: Option<VectoredHandler>) -> *mut u8;
     fn GetStdHandle(nstdhandle: u32) -> *mut u8;
     fn GetCurrentThreadId() -> u32;
+    fn GetEnabledXStateFeatures() -> u64;
     fn WriteFile(
         hfile: *mut u8,
         lpbuffer: *const u8,
@@ -169,6 +174,14 @@ extern "system" fn probe_handler(info: *mut ExceptionPointersRaw) -> i32 {
         std::arch::asm!("mov {0}, gs:[0x1478]", out(reg) dealloc);
         std::arch::asm!("mov {0}, gs:[0x1748]", out(reg) guarantee);
 
+        // Aggregate stack usage across all probe invocations: the amount the
+        // exception dispatcher and this handler consumed below the faulting
+        // stack pointer, and how close the handler came to the mapping base.
+        PROBE_CALLS.fetch_add(1, Ordering::Relaxed);
+        PROBE_MAX_USED.fetch_max(fault_sp.saturating_sub(probe_sp), Ordering::Relaxed);
+        PROBE_MIN_RSP_OFF.fetch_min(probe_sp.saturating_sub(dealloc), Ordering::Relaxed);
+        PROBE_MIN_SP_OFF.fetch_min(fault_sp.saturating_sub(dealloc), Ordering::Relaxed);
+
         let mut buf = [0u8; PROBE_BUF_LEN];
         let buf_addr = buf.as_ptr() as usize;
         let mut pos = 0usize;
@@ -241,6 +254,24 @@ fn install_probe() {
 
 fn probe_enabled() -> bool {
     env::var(PROBE_ENV).ok().as_deref() != Some("0")
+}
+
+fn reset_probe_stats() {
+    PROBE_CALLS.store(0, Ordering::Relaxed);
+    PROBE_MAX_USED.store(0, Ordering::Relaxed);
+    PROBE_MIN_RSP_OFF.store(usize::MAX, Ordering::Relaxed);
+    PROBE_MIN_SP_OFF.store(usize::MAX, Ordering::Relaxed);
+}
+
+fn print_probe_stats(mode: &str) {
+    let xstate = unsafe { GetEnabledXStateFeatures() };
+    println!(
+        "PROBE_STATS mode={mode} calls={} max_used={:#x} min_rsp_off={:#x} min_sp_off={:#x} xstate={xstate:#x}",
+        PROBE_CALLS.load(Ordering::Relaxed),
+        PROBE_MAX_USED.load(Ordering::Relaxed),
+        PROBE_MIN_RSP_OFF.load(Ordering::Relaxed),
+        PROBE_MIN_SP_OFF.load(Ordering::Relaxed),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -371,6 +402,7 @@ fn child_may_style() {
     if env::var_os(CHILD_ENV).is_none() {
         return;
     }
+    reset_probe_stats();
     install_probe();
 
     let iters = env_usize(ITERS_ENV, 1);
@@ -400,6 +432,7 @@ fn child_may_style() {
     }
     workers.shutdown();
     drop(pool);
+    print_probe_stats("may_style");
     println!("OVERFLOW_OK mode=may_style iters={iters} pool={pool_size}");
 }
 
@@ -408,17 +441,20 @@ fn child_phase_sweep() {
     if env::var_os(CHILD_ENV).is_none() {
         return;
     }
+    reset_probe_stats();
     install_probe();
 
-    let phases = env_usize(SWEEP_ENV, 375);
+    let phases = env_usize(SWEEP_ENV, 385);
     let worker_count = match env_usize(WORKERS_ENV, 0) {
         0 => default_workers(),
         n => n,
     };
     let mut workers = Workers::spawn(worker_count);
 
-    // Each step adds one page of usable stack. With a 6000-byte recursion
-    // frame, 4096 mod 6000 cycles through all 375 16-byte fault phases.
+    // Each step adds one page of usable stack. The recursive call consumes
+    // 0x1810 bytes (the 0x1808 frame plus the return address); with a
+    // 4096-byte step, gcd(4096, 0x1810) = 16, so 385 steps visit every
+    // 16-byte fault phase cycle.
     for k in 0..phases {
         let words = MAY_STACK_WORDS + k * (4096 / std::mem::size_of::<usize>());
         let mut g = Gn::<()>::new_opt(words, || recurse(0));
@@ -431,6 +467,7 @@ fn child_phase_sweep() {
         }
     }
     workers.shutdown();
+    print_probe_stats("phase_sweep");
     println!("OVERFLOW_OK mode=phase_sweep phases={phases}");
 }
 
@@ -493,6 +530,15 @@ fn run_child(
             tail(&stderr, 16000),
         );
     }
+    for line in stdout.lines() {
+        // The libtest harness prints "test <name> ... " without a newline
+        // before running the test, so the marker may not be at line start.
+        for marker in ["PROBE_STATS", "OVERFLOW_OK"] {
+            if let Some(pos) = line.find(marker) {
+                println!("child #{index} ({child_test}): {}", &line[pos..]);
+            }
+        }
+    }
 }
 
 #[test]
@@ -527,14 +573,17 @@ fn phase_sweep_overflow_child() {
     if env::var_os(CHILD_ENV).is_some() {
         return;
     }
-    let phases = env_usize(SWEEP_ENV, 375);
+    let phases = env_usize(SWEEP_ENV, 385);
     let phases_s = phases.to_string();
     let workers = env_usize(WORKERS_ENV, 0);
     let workers_s = workers.to_string();
-    run_child(
-        0,
-        "child_phase_sweep",
-        &[(SWEEP_ENV, &phases_s), (WORKERS_ENV, &workers_s)],
-        phases,
-    );
+    let children = env_usize(CHILDREN_ENV, 1);
+    for i in 0..children {
+        run_child(
+            i,
+            "child_phase_sweep",
+            &[(SWEEP_ENV, &phases_s), (WORKERS_ENV, &workers_s)],
+            phases,
+        );
+    }
 }

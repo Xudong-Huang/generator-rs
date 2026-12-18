@@ -23,19 +23,19 @@ jobs:
         cfg:
           - mode: probe-sweep
             probe: "1"
-            sweep: "375"
-            children: "0"
+            sweep: "385"
+            children: "1"
             iters: "1"
             test: phase_sweep_overflow_child
           - mode: no-probe-sweep
             probe: "0"
-            sweep: "375"
-            children: "0"
+            sweep: "385"
+            children: "5"
             iters: "1"
             test: phase_sweep_overflow_child
           - mode: may-children
             probe: "0"
-            sweep: "375"
+            sweep: "385"
             children: "1000"
             iters: "1"
             test: may_style_overflow_children
@@ -49,6 +49,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Runner info
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List
+          (Get-Item "$env:WINDIR\System32\ntdll.dll").VersionInfo | Select-Object FileVersion,ProductVersion | Format-List
 
       - name: Setup Rust toolchain
         shell: pwsh
