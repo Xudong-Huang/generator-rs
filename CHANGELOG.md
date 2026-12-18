@@ -12,11 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Windows stack-overflow vectored handler now moves to the abandoned
   generator frames when the stack is exhausted, so the handler has the whole
   usable stack instead of only the cleared guard page and the stack guarantee
-  page below it. A new `call_on_stack` trampoline in the x86_64, x86 and
+  pages below it. A new `call_on_stack` trampoline in the x86_64, x86 and
   aarch64 Windows assembly files switches stacks and restores the original
   stack before returning; faults higher in the stack stay on the
   dispatcher's stack, where the unused usable stack below the faulting
   pointer is already available.
+- Windows generator stacks now reserve a 0x5000-byte stack guarantee region
+  (five pages) below the guard page instead of one page, matching Rust's own
+  thread stacks. On CPUs with AVX-512 or AMX enabled, Windows saves the
+  faulting thread's extended XSTATE area on the overflowed stack while
+  dispatching the exception (the AMX XSAVE area is 0x2b00 bytes); the former
+  8 KiB guard region was too small, so a stack overflow could terminate the
+  process with `STATUS_STACK_OVERFLOW` before the vectored handler ran.
 
 ## [0.8.16] - 2026-12-18
 

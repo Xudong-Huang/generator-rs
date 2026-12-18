@@ -178,7 +178,7 @@ pub fn min_stack_size() -> usize {
 }
 
 // Windows does not seem to provide a stack limit API. Leave room for the
-// stack guarantee page that `allocate_stack` adds to the requested size.
+// stack guarantee pages that `allocate_stack` adds to the requested size.
 pub fn max_stack_size() -> usize {
     usize::MAX - guarantee_size()
 }
