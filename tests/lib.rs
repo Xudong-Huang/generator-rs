@@ -7,53 +7,28 @@ use generator::*;
 
 // Exhausts the current stack without relying on tail-call optimization, so
 // release builds cannot turn it into a loop.
-#[cfg(not(any(
-    target_os = "fuchsia",
-    all(target_os = "macos", target_arch = "x86_64")
-)))]
+//
+// The buffer write is volatile and uses a black-boxed index. That keeps the
+// whole 512-byte frame allocated and touched through a plain store, without
+// making the compiler keep a buffer pointer or counter in callee-saved
+// registers across the recursive call. On macOS x86_64 (where CI runs the
+// tests under Rosetta on arm64 runners), Rosetta aborts with an EmulateForward
+// error when a guard-page fault lands on a prologue push, as happens when the
+// release compiler saves callee-saved registers in the prologue. This form
+// leaves only the frame-pointer push before the plain stack touch.
+#[cfg(not(target_os = "fuchsia"))]
 #[inline(never)]
 fn overflow_stack(n: usize) -> usize {
-    let buf = [0u8; 512];
-    std::hint::black_box(&buf);
+    let mut buf = std::mem::MaybeUninit::<[u8; 512]>::uninit();
+    unsafe {
+        let idx = std::hint::black_box(n & 511);
+        std::ptr::write_volatile((buf.as_mut_ptr() as *mut u8).add(idx), n as u8);
+    }
     if n == usize::MAX {
         return 0;
     }
     let r = overflow_stack(n + 1);
-    std::hint::black_box(r.wrapping_add(buf[0] as usize))
-}
-
-// On macOS x86_64 the tests run under Rosetta on arm64 runners. Rosetta
-// aborts with "unexpectedly need to EmulateForward on a synchronous
-// exception" when the guard-page fault lands on a compiler-generated push in
-// the function prologue. Touch each frame with an explicit store instead, so
-// the fault is always a plain memory write. The frame is 520 bytes plus the
-// 8-byte return-address slot pushed by `call` (528 bytes per recursion).
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-std::arch::global_asm!(
-    ".text",
-    ".globl _overflow_stack_raw",
-    ".p2align 4",
-    "_overflow_stack_raw:",
-    "sub rsp, 520",
-    "mov byte ptr [rsp - 8], 0",
-    "cmp rdi, -1",
-    "je L_overflow_stack_done",
-    "inc rdi",
-    "call _overflow_stack_raw",
-    "L_overflow_stack_done:",
-    "add rsp, 520",
-    "xor eax, eax",
-    "ret",
-);
-
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-extern "C" {
-    fn overflow_stack_raw(n: usize) -> usize;
-}
-
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-fn overflow_stack(n: usize) -> usize {
-    unsafe { overflow_stack_raw(n) }
+    std::hint::black_box(r)
 }
 
 // Panic messages are formatted, and backtraced when `RUST_BACKTRACE` is set,
