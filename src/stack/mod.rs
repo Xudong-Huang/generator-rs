@@ -3,10 +3,11 @@
 //! Each generator runs on its own mapped stack. The mapping is the requested
 //! size (rounded up to whole pages) plus a guard region at its low end: one
 //! guard page (`PROT_NONE` on Unix, `PAGE_GUARD` on Windows) and, on Windows,
-//! the stack guarantee page Windows uses to deliver a stack-overflow
-//! exception. [`Stack::begin`] is the first usable address above it, and the
-//! stack grows downwards from the mapping's high end towards that guard
-//! region.
+//! the stack guarantee pages Windows uses to deliver a stack-overflow
+//! exception, below an uncommitted page at the mapping base (the
+//! `DeallocationStack` page). [`Stack::begin`] is the first usable address
+//! above the guard region, and the stack grows downwards from the mapping's
+//! high end towards that guard region.
 //!
 //! Values are bump-allocated from the high end by
 //! [`Stack::alloc_uninit_box`]. A private header (a stack handle and the
@@ -29,7 +30,7 @@
 //!   | sp = align_down(Stack::end())       |
 //!   | initial call frame and body frames  |  grow downwards
 //!   +-------------------------------------+
-//!   | guard page (inaccessible)           |
+//!   | guard region (inaccessible)         |
 //!   +-------------------------------------+
 //! low addresses
 //! ```
@@ -520,7 +521,7 @@ impl SysStack {
         sys::min_stack_size()
     }
 
-    /// Allocates a new stack of `size`, with a guard page at the bottom.
+    /// Allocates a new stack of `size`, with a guard region at the bottom.
     fn allocate(mut size: usize) -> Result<SysStack, StackError> {
         let page_size = sys::page_size();
         let min_stack_size = sys::min_stack_size();
@@ -543,8 +544,8 @@ impl SysStack {
                 match unsafe { sys::protect_stack(&stack) } {
                     Ok(protected) => return Ok(protected),
                     Err(err) => {
-                        // The guard page could not be installed: release the
-                        // mapping instead of leaking it.
+                        // The guard region could not be installed: release
+                        // the mapping instead of leaking it.
                         unsafe { sys::deallocate_stack(stack.bottom(), stack.len()) };
                         return Err(StackError::IoError(err));
                     }
@@ -748,8 +749,8 @@ impl Stack {
     /// marker so later LIFO checks and usage reporting work again.
     pub(crate) fn reset_after_overflow(&self, offset: usize) {
         self.fill_sentinel();
-        // Windows clears the guard page protection when it delivers the
-        // overflow exception; restore it so the reused stack can catch a
+        // Windows clears PAGE_GUARD across the guard region when it delivers
+        // the overflow exception; restore it so the reused stack can catch a
         // later overflow too.
         unsafe { sys::rearm_guard(&self.mem.buf) }.expect("failed to rearm stack guard");
         self.mem.offset.set(offset);

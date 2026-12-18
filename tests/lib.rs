@@ -878,9 +878,9 @@ fn test_reinit_after_stack_overflow() {
     drop(g);
     assert!(dropped.load(Ordering::SeqCst));
 
-    // Reusing the stack must also re-arm the guard page (Windows clears its
-    // protection when delivering the overflow exception): a later run that
-    // overflows must be caught again.
+    // Reusing the stack must also re-arm the guard region (Windows clears its
+    // PAGE_GUARD protection when delivering the overflow exception): a later
+    // run that overflows must be caught again.
     let mut g = Gn::new_scoped_opt(PANIC_TEST_STACK_SIZE, |_s: Scope<(), usize>| {
         overflow_stack(0)
     });

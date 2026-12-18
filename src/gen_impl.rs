@@ -25,8 +25,9 @@ use std::thread;
 ///
 /// The usable stack is rounded up to a multiple of the target's page size,
 /// and requests below one page are rounded up to it. On Windows the stack
-/// mapping also includes the guard page and stack guarantee page below the
-/// usable stack; these are not part of the requested size.
+/// mapping also includes an uncommitted bottom page and the guard region (a
+/// guard page plus the stack guarantee pages) below the usable stack; these
+/// are not part of the requested size.
 pub const DEFAULT_STACK_SIZE: usize = 0x8000 / std::mem::size_of::<usize>();
 
 #[inline(always)]
@@ -394,7 +395,7 @@ impl<A: Any> Gn<A> {
 ///   | sp = align_down(Stack::end())       |
 ///   | initial call frame and body frames  |  grow downwards
 ///   +-------------------------------------+
-///   | guard page                          |
+///   | guard region                        |
 ///   +-------------------------------------+
 /// low addresses
 /// ```

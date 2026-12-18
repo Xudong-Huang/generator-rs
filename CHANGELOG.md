@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Windows generator stacks now match the layout Windows gives a thread stack:
+  the page at `DeallocationStack` is reserved but uncommitted, and the guard
+  page plus the stack guarantee pages form a contiguous
+  `PAGE_READWRITE | PAGE_GUARD` region directly below the usable stack. When
+  the kernel delivers `EXCEPTION_STACK_OVERFLOW`, it clears `PAGE_GUARD`
+  across the whole guard region and lowers `StackLimit` to its bottom, so the
+  exception dispatcher and the vectored handler run on the overflowed stack
+  with the full region available. The guarantee is back to two pages
+  (Windows' minimum), giving the handler more room, and re-arming a reused
+  stack restores the whole guard region.
+
 ## [0.8.16] - 2026-12-18
 
 ### Added

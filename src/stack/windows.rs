@@ -10,20 +10,25 @@
 //!   +------------------------------------------+  <- Stack::begin(), TEB StackLimit
 //!   | guard page                               |  PAGE_READWRITE | PAGE_GUARD
 //!   +------------------------------------------+
-//!   | stack guarantee page (STACK_GUARANTEE)   |  PAGE_READWRITE
+//!   | stack guarantee pages (STACK_GUARANTEE)  |  PAGE_READWRITE | PAGE_GUARD
+//!   +------------------------------------------+
+//!   | uncommitted page                         |  MEM_RESERVE
 //!   +------------------------------------------+  <- TEB DeallocationStack, mapping base
 //! low addresses
 //! ```
 //!
-//! The guard region below `Stack::begin()` is one guard page plus the stack
-//! guarantee page. Only the page directly below `Stack::begin()` is marked
-//! `PAGE_GUARD`; it catches the overflow and is cleared by the kernel when it
-//! delivers `EXCEPTION_STACK_OVERFLOW`, which makes it writable for the
-//! exception dispatcher and the vectored exception handler. The guarantee
-//! page below it remains writable so they can keep running on the overflowed
-//! stack without hitting another guard page (the same role as an alternate
-//! signal stack on Unix). `DeallocationStack` is anchored at the mapping base
-//! so the stack cannot grow into the guarantee region during normal execution.
+//! This mirrors the layout Windows gives a normal thread stack (as reported
+//! by `VirtualQuery`): the page at `DeallocationStack` is reserved but
+//! uncommitted, and the pages directly below `Stack::begin()` are a
+//! contiguous `PAGE_GUARD` region made of one guard page plus the stack
+//! guarantee pages. The first access below `Stack::begin()` faults on the
+//! guard page and is delivered as `EXCEPTION_STACK_OVERFLOW`. When the kernel
+//! delivers that exception it clears `PAGE_GUARD` across the whole guard
+//! region and lowers `StackLimit` to its bottom, so the exception dispatcher
+//! and the vectored exception handler can run on the overflowed stack (the
+//! same role as an alternate signal stack on Unix). The uncommitted page at
+//! the mapping base keeps `DeallocationStack` anchored below the guard
+//! region and gives the handler a floor below the guarantee pages.
 
 use std::io;
 use std::mem;
@@ -40,8 +45,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod windows_bindings;
 
 use windows_bindings::{
-    GetSystemInfo, VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
-    PAGE_GUARD, PAGE_READWRITE,
+    GetSystemInfo, VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_DECOMMIT,
+    MEM_RELEASE, MEM_RESERVE, PAGE_GUARD, PAGE_READWRITE,
 };
 
 use super::SysStack;
@@ -52,14 +57,13 @@ pub mod overflow;
 /// Bytes of stack guarantee reserved below the guard page.
 ///
 /// Windows delivers a stack-overflow exception on the overflowed stack, using
-/// a stack guarantee region to run the exception dispatcher and vectored
+/// the stack guarantee pages to run the exception dispatcher and vectored
 /// handlers. The dispatcher itself takes about 3 KiB for `CONTEXT`,
-/// `EXCEPTION_RECORD` and its frames. The kernel clears the guard page above
-/// this region when it delivers the exception, but the faulting stack pointer
-/// can already be near the bottom of that page (a large frame), so one
-/// guarantee page below it leaves a margin for the handler; Rust's own
-/// runtime asks for 0x5000 because its handler formats a message.
-const STACK_GUARANTEE: usize = 0x1000;
+/// `EXCEPTION_RECORD` and its frames, and the faulting stack pointer can be a
+/// frame below `Stack::begin()`, so keep the two-page minimum Windows uses
+/// for a thread stack's guarantee. Rust's own runtime asks for 0x5000 because
+/// its handler formats a message.
+const STACK_GUARANTEE: usize = 0x2000;
 
 /// Size of the stack guarantee region in bytes, rounded up to whole pages so
 /// the guarded region stays page aligned.
@@ -67,21 +71,31 @@ fn guarantee_size() -> usize {
     STACK_GUARANTEE.next_multiple_of(page_size())
 }
 
-/// Size of the guard region below the usable stack: one guard page plus the
-/// stack guarantee page.
+/// Size of the guarded region directly below the usable stack: one guard page
+/// plus the stack guarantee pages.
 ///
-/// The guard page detects the overflow, and the guarantee page gives Windows
+/// The guard page detects the overflow, and the guarantee pages give Windows
 /// room to deliver the exception and run its handlers once the stack is
-/// exhausted (the same role as an alternate signal stack on Unix).
-pub fn guard_size() -> usize {
+/// exhausted (the same role as an alternate signal stack on Unix). All of the
+/// region is `PAGE_READWRITE | PAGE_GUARD`, like a thread stack: the kernel
+/// clears `PAGE_GUARD` across it when it delivers `EXCEPTION_STACK_OVERFLOW`.
+fn guard_region_size() -> usize {
     page_size() + guarantee_size()
 }
 
+/// Size of the area below the usable stack: the uncommitted page at the
+/// mapping base (`DeallocationStack`) plus the guard region.
+pub fn guard_size() -> usize {
+    page_size() + guard_region_size()
+}
+
 pub unsafe fn allocate_stack(size: usize) -> io::Result<SysStack> {
-    // `size` includes the guard page and rounding slack added by
-    // `SysStack::allocate`; reserve the stack guarantee below all of it.
+    // `size` includes the guard region and rounding slack added by
+    // `SysStack::allocate`; add room for the uncommitted bottom page and the
+    // stack guarantee pages below the guard page.
     let total = size
-        .checked_add(guarantee_size())
+        .checked_add(page_size())
+        .and_then(|size| size.checked_add(guarantee_size()))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "stack size overflow"))?;
     let ptr = VirtualAlloc(
         std::ptr::null_mut(),
@@ -91,29 +105,39 @@ pub unsafe fn allocate_stack(size: usize) -> io::Result<SysStack> {
     );
 
     if ptr.is_null() {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(SysStack::new(ptr.cast::<u8>().add(total).cast(), ptr))
+        return Err(io::Error::last_os_error());
     }
+
+    // Leave the page at the mapping base uncommitted like a thread stack's
+    // `DeallocationStack` page; the rest stays committed for the guard region
+    // and usable stack.
+    if VirtualFree(ptr, page_size(), MEM_DECOMMIT as u32) == 0 {
+        let err = io::Error::last_os_error();
+        let _ = VirtualFree(ptr, 0, MEM_RELEASE as u32);
+        return Err(err);
+    }
+
+    Ok(SysStack::new(ptr.cast::<u8>().add(total).cast(), ptr))
 }
 
 pub unsafe fn protect_stack(stack: &SysStack) -> io::Result<SysStack> {
     let page_size = page_size();
-    let guarantee = guarantee_size();
+    let guard_region = guard_region_size();
     let guard = guard_size();
     let mut old_prot = mem::zeroed();
 
     debug_assert!(stack.len().is_multiple_of(page_size) && stack.len() != 0);
 
-    // Only the page directly below the usable stack is a guard page. A stack
-    // overflow faults on it, and the kernel clears the guard bit when it
-    // delivers the stack-overflow exception; the guarantee page below stays
-    // writable so the exception dispatcher and the handler can run on the
-    // overflowed stack.
-    let guard_page = stack.bottom().cast::<u8>().add(guarantee).cast::<c_void>();
+    // Mark the whole region directly below the usable stack as `PAGE_GUARD`,
+    // matching a thread stack. The first fault catches the overflow, and the
+    // kernel clears `PAGE_GUARD` across the guard page and the guarantee
+    // pages when it delivers `EXCEPTION_STACK_OVERFLOW`, so the dispatcher
+    // and the handler can run on the overflowed stack. The reserved page
+    // below the guard region stays uncommitted.
+    let guard_start = stack.bottom().cast::<u8>().add(page_size).cast::<c_void>();
     if VirtualProtect(
-        guard_page,
-        page_size,
+        guard_start,
+        guard_region,
         (PAGE_READWRITE | PAGE_GUARD) as u32,
         &mut old_prot,
     ) == 0
@@ -129,19 +153,23 @@ pub unsafe fn deallocate_stack(ptr: *mut c_void, _: usize) {
     let _ = VirtualFree(ptr, 0, MEM_RELEASE as u32);
 }
 
-/// Re-arm the guard page of a stack whose generator is being re-initialized.
+/// Re-arm the guard region of a stack whose generator is being re-initialized.
 ///
-/// Windows clears the `PAGE_GUARD` bit on the guard page when it delivers
+/// Windows clears `PAGE_GUARD` across the guard region when it delivers
 /// `EXCEPTION_STACK_OVERFLOW`, so a reused stack would no longer fault there
 /// on its next overflow. Restore the protection that `protect_stack` set for
-/// the page directly below the usable stack.
+/// the guard page and the stack guarantee pages below the usable stack.
 pub unsafe fn rearm_guard(stack: &SysStack) -> io::Result<()> {
-    let page_size = page_size();
+    let guard_region = guard_region_size();
     let mut old_prot = mem::zeroed();
-    let guard_page = stack.bottom().cast::<u8>().sub(page_size).cast::<c_void>();
+    let guard_start = stack
+        .bottom()
+        .cast::<u8>()
+        .sub(guard_region)
+        .cast::<c_void>();
     if VirtualProtect(
-        guard_page,
-        page_size,
+        guard_start,
+        guard_region,
         (PAGE_READWRITE | PAGE_GUARD) as u32,
         &mut old_prot,
     ) == 0
@@ -176,7 +204,8 @@ pub fn min_stack_size() -> usize {
 }
 
 // Windows does not seem to provide a stack limit API. Leave room for the
-// stack guarantee page that `allocate_stack` adds to the requested size.
+// uncommitted bottom page and the stack guarantee pages that `allocate_stack`
+// adds to the requested size.
 pub fn max_stack_size() -> usize {
-    usize::MAX - guarantee_size()
+    usize::MAX - page_size() - guarantee_size()
 }
