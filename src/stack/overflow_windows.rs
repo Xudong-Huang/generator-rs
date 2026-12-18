@@ -12,12 +12,38 @@ use super::windows_bindings::{
 };
 use crate::rt::{guard, Context, ContextStack};
 
+use std::ffi::c_void;
 use std::sync::Once;
 
-unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTERS) -> i32 {
-    const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
-    const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
+const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
 
+/// Minimum size of the abandoned frame region above the faulting stack
+/// pointer for the handler to run there.
+///
+/// When the kernel delivers the overflow it clears the guard region below
+/// `Stack::begin()` (the guard page and the stack guarantee page), giving the
+/// dispatcher up to 0x2000 bytes of stack. Only switch to the abandoned
+/// frames when they give at least that much: a recursive overflow faults at
+/// the bottom of the usable stack, leaving the whole abandoned stack
+/// available, while a fault higher up leaves the unused usable stack below
+/// the faulting SP available.
+const ABANDONED_STACK_MIN: usize = 0x2000;
+
+extern "C" {
+    /// Call `f(arg)` on the stack whose top is `new_sp`.
+    ///
+    /// `new_sp` must be 16-byte aligned and point into writable mapped memory
+    /// that can be used as a stack. Implemented in the Windows assembly files
+    /// for each architecture.
+    fn call_on_stack(
+        new_sp: usize,
+        f: unsafe extern "C" fn(*mut c_void) -> i32,
+        arg: *mut c_void,
+    ) -> i32;
+}
+
+unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTERS) -> i32 {
     let info = &*exception_info;
     let rec = &(*info.ExceptionRecord);
     let context = &mut (*info.ContextRecord);
@@ -31,10 +57,10 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
 
     // A stack guard-page fault reaches us as EXCEPTION_STACK_OVERFLOW: the
     // kernel clears PAGE_GUARD across the guard region and delivers the
-    // exception on the overflowed stack, where the cleared guard page and
-    // stack guarantee pages give the exception dispatcher and this handler
-    // room to run. The faulting stack pointer or address lands in the guard
-    // region below `Stack::begin()`.
+    // exception on the overflowed stack, where the cleared guard region gives
+    // the exception dispatcher and this handler room to run. The faulting
+    // stack pointer or address lands in the guard region below
+    // `Stack::begin()`.
     //
     // An access violation is still accepted as a fallback: on some systems a
     // write to the guard region may be reported this way, and then the
@@ -50,48 +76,73 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
     };
 
     if overflow {
-        // formatting/locking via eprintln! is unsafe while running on the
-        // overflowed stack, so write the message directly
-        let msg = b"\ncoroutine has overflowed its stack\n";
-        let mut written = 0u32;
-        let handle = GetStdHandle(STD_ERROR_HANDLE);
-        let _ = WriteFile(
-            handle,
-            msg.as_ptr().cast(),
-            msg.len() as u32,
-            &mut written,
-            std::ptr::null_mut(),
-        );
-
-        let env = ContextStack::current();
-        let cur = env.top();
-        // Only record the overflow here: the handler runs on the faulting
-        // thread, which may hold the allocator lock, so it must not allocate.
-        // `resume_gen` builds `Error::StackErr` after switching back to the
-        // parent stack.
-        cur.overflowed = true;
-
-        // Resume the parent through the OS's exception return path instead of
-        // calling `yield_now()`. This handler runs inside the exception
-        // dispatcher on the overflowed stack, so swapping contexts out of it
-        // would abandon the dispatcher's frames and per-thread exception
-        // state without unwinding them. On x86 the handler's epilogue also
-        // restores the SEH chain it was entered with (the overflowed
-        // generator's), so the parent would resume with `fs:[0]` still
-        // pointing into the abandoned stack; `context_init` routes through
-        // `seh_resume_trampoline` to reinstall the parent's chain. The
-        // dispatcher's context restore does not update the TEB stack fields
-        // (which the kernel changed while delivering the overflow), so
-        // `context_init` writes those from the parent's saved registers.
-        // Rewriting the CONTEXT and returning CONTINUE_EXECUTION lets ntdll
-        // unwind the dispatcher and resume the parent exactly where its
-        // `swap_registers` call returned.
-        context_init(env.pop_context(cur as *mut _), context);
-
-        EXCEPTION_CONTINUE_EXECUTION
+        // The overflow abandons the generator's frames. If the faulting SP
+        // is at the bottom of the usable stack, the frames between it and
+        // `Stack::end()` are a large writable region: run the handler there
+        // instead of on the few pages below `Stack::begin()`. Otherwise the
+        // fault happened higher up and the unused stack below it is already
+        // available to the handler.
+        let guard = guard::current();
+        let abandoned = guard.end.saturating_sub(fault_sp);
+        if abandoned >= ABANDONED_STACK_MIN {
+            let new_sp = (guard.end & !(16 - 1)).saturating_sub(0x10);
+            call_on_stack(new_sp, handle_overflow, exception_info.cast::<c_void>())
+        } else {
+            handle_overflow(exception_info.cast::<c_void>())
+        }
     } else {
         EXCEPTION_CONTINUE_SEARCH
     }
+}
+
+/// Finish handling a stack overflow, recording it and resuming the parent.
+///
+/// Runs on the abandoned generator frames when they are large enough, or on
+/// the dispatcher's stack otherwise.
+unsafe extern "C" fn handle_overflow(arg: *mut c_void) -> i32 {
+    let exception_info = arg.cast::<EXCEPTION_POINTERS>();
+    let info = &*exception_info;
+    let context = &mut (*info.ContextRecord);
+
+    // formatting/locking via eprintln! is unsafe while running on the
+    // overflowed stack, so write the message directly
+    let msg = b"\ncoroutine has overflowed its stack\n";
+    let mut written = 0u32;
+    let handle = GetStdHandle(STD_ERROR_HANDLE);
+    let _ = WriteFile(
+        handle,
+        msg.as_ptr().cast(),
+        msg.len() as u32,
+        &mut written,
+        std::ptr::null_mut(),
+    );
+
+    let env = ContextStack::current();
+    let cur = env.top();
+    // Only record the overflow here: the handler runs on the faulting
+    // thread, which may hold the allocator lock, so it must not allocate.
+    // `resume_gen` builds `Error::StackErr` after switching back to the
+    // parent stack.
+    cur.overflowed = true;
+
+    // Resume the parent through the OS's exception return path instead of
+    // calling `yield_now()`. This handler runs inside the exception
+    // dispatcher on the overflowed stack, so swapping contexts out of it
+    // would abandon the dispatcher's frames and per-thread exception
+    // state without unwinding them. On x86 the handler's epilogue also
+    // restores the SEH chain it was entered with (the overflowed
+    // generator's), so the parent would resume with `fs:[0]` still
+    // pointing into the abandoned stack; `context_init` routes through
+    // `seh_resume_trampoline` to reinstall the parent's chain. The
+    // dispatcher's context restore does not update the TEB stack fields
+    // (which the kernel changed while delivering the overflow), so
+    // `context_init` writes those from the parent's saved registers.
+    // Rewriting the CONTEXT and returning CONTINUE_EXECUTION lets ntdll
+    // unwind the dispatcher and resume the parent exactly where its
+    // `swap_registers` call returned.
+    context_init(env.pop_context(cur as *mut _), context);
+
+    EXCEPTION_CONTINUE_EXECUTION
 }
 
 unsafe fn init() {

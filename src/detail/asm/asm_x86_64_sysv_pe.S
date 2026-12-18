@@ -91,6 +91,26 @@ swap_registers:
     jmp qword ptr [rsi + 2*8]
 .seh_endproc
 
-.section .drectve
-.ascii " -export:\"swap_registers\""
+/* int call_on_stack(void *new_sp, int (*f)(void *), void *arg)
+ *
+ * Calls f(arg) with the stack pointer switched to new_sp, then restores the
+ * caller's stack and returns f's result. The saved stack pointer lives in the
+ * 16 bytes above the shadow space so no nonvolatile register is needed.
+ * new_sp must be 16-byte aligned and below the mapped region's top.
+ */
 .text
+.p2align 4,,15
+.globl	call_on_stack
+.def	call_on_stack;	.scl	2;	.type	32;	.endef
+.seh_proc call_on_stack
+call_on_stack:
+.seh_endprologue
+    mov r9, rsp
+    mov rsp, rcx
+    sub rsp, 48
+    mov [rsp + 32], r9
+    mov rcx, r8
+    call rdx
+    mov rsp, [rsp + 32]
+    ret
+.seh_endproc

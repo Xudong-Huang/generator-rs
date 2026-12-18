@@ -99,3 +99,26 @@ swap_registers:
 
     br x30
     .seh_endproc
+
+/* int call_on_stack(void *new_sp, int (*f)(void *), void *arg)
+ *
+ * Calls f(arg) with sp switched to new_sp, then restores the caller's stack
+ * and returns f's result. x19 and x30 are saved on the old stack.
+ */
+.text
+.globl call_on_stack
+.align 2
+call_on_stack:
+    .seh_proc call_on_stack
+    .seh_endprologue
+    stp x19, x30, [sp, #-16]!
+    mov x19, sp
+    mov x9, x1
+    mov x10, x0
+    mov x0, x2
+    mov sp, x10
+    blr x9
+    mov sp, x19
+    ldp x19, x30, [sp], #16
+    ret
+    .seh_endproc

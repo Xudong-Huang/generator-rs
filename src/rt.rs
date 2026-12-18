@@ -546,7 +546,7 @@ mod test {
                     let guard = super::guard::current();
                     // The guard page is the top page of the guard region
                     // directly below the usable stack; the stack guarantee
-                    // pages below it are PAGE_GUARD as well.
+                    // page below it is PAGE_GUARD as well.
                     let guard_page = guard.start + crate::stack::sys::guard_size()
                         - crate::stack::sys::page_size();
 

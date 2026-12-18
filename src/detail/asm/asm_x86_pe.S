@@ -79,3 +79,27 @@ _seh_resume_trampoline:
        ran. */
     mov fs:[0x00], eax
     jmp edx
+
+/* int call_on_stack(void *new_sp, int (*f)(void *), void *arg)
+ *
+ * cdecl: new_sp at [esp + 4], f at [esp + 8], arg at [esp + 12]. Calls
+ * f(arg) with esp switched to new_sp, then restores the caller's stack and
+ * returns f's result.
+ */
+.text
+.p2align 4,,15
+.globl	_call_on_stack
+_call_on_stack:
+    push esi
+    mov esi, esp
+    mov eax, [esp + 16]   /* arg */
+    mov edx, [esp + 12]   /* f */
+    mov ecx, [esp + 8]    /* new_sp */
+    mov esp, ecx
+    and esp, -16
+    sub esp, 12
+    push eax
+    call edx
+    mov esp, esi
+    pop esi
+    ret
