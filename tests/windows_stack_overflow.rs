@@ -17,6 +17,7 @@
 //!   GENERATOR_OVERFLOW_POOL      pre-created coroutine stacks (default 1000)
 //!   GENERATOR_OVERFLOW_WORKERS   worker threads (default available_parallelism)
 //!   GENERATOR_OVERFLOW_SWEEP     number of stack sizes in the phase sweep (default 375)
+//!   GENERATOR_OVERFLOW_PROBE     set to 0 to skip the diagnostic VEH (default on)
 //!
 //! Child processes are selected with the `child_*` test filter and
 //! `GENERATOR_OVERFLOW_CHILD=1`.
@@ -39,6 +40,7 @@ const ITERS_ENV: &str = "GENERATOR_OVERFLOW_ITERS";
 const POOL_ENV: &str = "GENERATOR_OVERFLOW_POOL";
 const WORKERS_ENV: &str = "GENERATOR_OVERFLOW_WORKERS";
 const SWEEP_ENV: &str = "GENERATOR_OVERFLOW_SWEEP";
+const PROBE_ENV: &str = "GENERATOR_OVERFLOW_PROBE";
 
 /// MAY's default stack size: 0x2000 usize words = 64 KiB on 64-bit Windows.
 const MAY_STACK_WORDS: usize = 0x2000;
@@ -148,6 +150,8 @@ extern "system" fn probe_handler(info: *mut ExceptionPointersRaw) -> i32 {
     }
 
     unsafe {
+        let probe_sp: usize;
+        std::arch::asm!("mov {}, rsp", out(reg) probe_sp);
         let ep = &*info;
         let rec = &*ep.exception_record;
         // x86_64 CONTEXT offsets.
@@ -166,6 +170,7 @@ extern "system" fn probe_handler(info: *mut ExceptionPointersRaw) -> i32 {
         std::arch::asm!("mov {0}, gs:[0x1748]", out(reg) guarantee);
 
         let mut buf = [0u8; PROBE_BUF_LEN];
+        let buf_addr = buf.as_ptr() as usize;
         let mut pos = 0usize;
         buf[pos] = b'P';
         pos += 1;
@@ -198,6 +203,8 @@ extern "system" fn probe_handler(info: *mut ExceptionPointersRaw) -> i32 {
             GetCurrentThreadId() as usize,
             8,
         );
+        push_field(&mut buf, &mut pos, b"rsp=", probe_sp, 16);
+        push_field(&mut buf, &mut pos, b"bk=", buf_addr, 16);
         if pos < buf.len() {
             buf[pos] = b'\n';
             pos += 1;
@@ -225,9 +232,15 @@ fn install_probe() {
     {
         let _warm: Generator<'static, (), u64> = Gn::<()>::new_opt(16, || 0u64);
     }
-    unsafe {
-        AddVectoredExceptionHandler(1, Some(probe_handler));
+    if probe_enabled() {
+        unsafe {
+            AddVectoredExceptionHandler(1, Some(probe_handler));
+        }
     }
+}
+
+fn probe_enabled() -> bool {
+    env::var(PROBE_ENV).ok().as_deref() != Some("0")
 }
 
 // ---------------------------------------------------------------------------

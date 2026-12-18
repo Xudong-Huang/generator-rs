@@ -11,7 +11,7 @@ env:
 
 jobs:
   stress:
-    name: Windows-x64 overflow stress (${{ matrix.channel }})
+    name: Windows-x64 overflow stress (${{ matrix.channel }} / ${{ matrix.cfg.mode }})
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
@@ -20,12 +20,32 @@ jobs:
         channel:
           - stable
           - nightly
+        cfg:
+          - mode: probe-sweep
+            probe: "1"
+            sweep: "375"
+            children: "0"
+            iters: "1"
+            test: phase_sweep_overflow_child
+          - mode: no-probe-sweep
+            probe: "0"
+            sweep: "375"
+            children: "0"
+            iters: "1"
+            test: phase_sweep_overflow_child
+          - mode: may-children
+            probe: "0"
+            sweep: "375"
+            children: "1000"
+            iters: "1"
+            test: may_style_overflow_children
 
     env:
-      GENERATOR_OVERFLOW_CHILDREN: "200"
-      GENERATOR_OVERFLOW_ITERS: "1"
+      GENERATOR_OVERFLOW_PROBE: ${{ matrix.cfg.probe }}
+      GENERATOR_OVERFLOW_SWEEP: ${{ matrix.cfg.sweep }}
+      GENERATOR_OVERFLOW_CHILDREN: ${{ matrix.cfg.children }}
+      GENERATOR_OVERFLOW_ITERS: ${{ matrix.cfg.iters }}
       GENERATOR_OVERFLOW_POOL: "1000"
-      GENERATOR_OVERFLOW_SWEEP: "375"
 
     steps:
       - uses: actions/checkout@v4
@@ -41,5 +61,5 @@ jobs:
       - name: Build stress tests
         run: cargo test --test windows_stack_overflow --no-run
 
-      - name: Run stress tests (debug)
-        run: cargo test --test windows_stack_overflow -- --nocapture --test-threads=1
+      - name: Run ${{ matrix.cfg.mode }}
+        run: cargo test --test windows_stack_overflow ${{ matrix.cfg.test }} -- --nocapture --test-threads=1
