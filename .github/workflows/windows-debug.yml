@@ -1,0 +1,45 @@
+name: Windows stack overflow debug
+
+on:
+  push:
+    branches:
+      - tmp/windows-overflow-stress
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  stress:
+    name: Windows-x64 overflow stress (${{ matrix.channel }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        channel:
+          - stable
+          - nightly
+
+    env:
+      GENERATOR_OVERFLOW_CHILDREN: "200"
+      GENERATOR_OVERFLOW_ITERS: "1"
+      GENERATOR_OVERFLOW_POOL: "1000"
+      GENERATOR_OVERFLOW_SWEEP: "375"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        shell: pwsh
+        run: |
+          rustup default ${{ matrix.channel }}
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Build stress tests
+        run: cargo test --test windows_stack_overflow --no-run
+
+      - name: Run stress tests (debug)
+        run: cargo test --test windows_stack_overflow -- --nocapture --test-threads=1
