@@ -55,6 +55,9 @@ jobs:
         run: |
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List
           (Get-Item "$env:WINDIR\System32\ntdll.dll").VersionInfo | Select-Object FileVersion,ProductVersion | Format-List
+          $code = 'using System; using System.Runtime.InteropServices; public static class XStateInfo { [DllImport("kernel32.dll")] public static extern ulong GetEnabledXStateFeatures(); }'
+          Add-Type -TypeDefinition $code
+          "xstate=0x{0:x}" -f [XStateInfo]::GetEnabledXStateFeatures()
 
       - name: Setup Rust toolchain
         shell: pwsh
