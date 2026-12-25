@@ -206,14 +206,16 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
 
     /// resume the generator without touch the para
     /// you should call `set_para` before this method
-    #[inline]
+    // This is the per-resume hot path for coroutine schedulers; force inlining
+    // so LTO heuristics cannot leave the context switch out of line.
+    #[inline(always)]
     pub fn resume(&mut self) -> Option<T> {
         self.gen.resume()
     }
 
     /// resume the generator, passing `para` as the value the next
     /// `get_yield` call returns; returns `None` once the generator is done
-    #[inline]
+    #[inline(always)]
     pub fn raw_send(&mut self, para: Option<A>) -> Option<T> {
         self.gen.raw_send(para)
     }
@@ -594,7 +596,7 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
     }
 
     /// resume the generator
-    #[inline]
+    #[inline(always)]
     fn resume_gen(&mut self) {
         let env = ContextStack::current();
         // get the current regs
@@ -664,7 +666,7 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
 
     /// resume the generator without touch the para
     /// you should call `set_para` before this method
-    #[inline]
+    #[inline(always)]
     fn resume(&mut self) -> Option<T> {
         if unlikely(self.is_done()) {
             return None;
@@ -679,7 +681,7 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
     }
 
     /// resume the generator, passing `para` to the next `get_yield`
-    #[inline]
+    #[inline(always)]
     fn raw_send(&mut self, para: Option<A>) -> Option<T> {
         if unlikely(self.is_done()) {
             return None;
