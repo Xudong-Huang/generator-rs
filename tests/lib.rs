@@ -7,11 +7,12 @@ extern crate generator;
 
 use generator::*;
 
-// Under the `nightly` feature generators are `!Forget`, so safe code cannot
-// leak a suspended generator and the borrows its body holds (issue #59).
-// `Generator` would satisfy both impls below if it implemented `Forget`,
-// leaving the `AmbiguousIfForget<_>` argument ambiguous and failing to
-// compile; with the negative impl only the blanket impl applies.
+// Under the `nightly` feature borrowing generators are `!Forget`, so safe
+// code cannot leak a suspended generator and the borrows its body holds
+// (issue #59), while `StaticGenerator` is `Forget`. `Generator` would satisfy
+// both impls below if it implemented `Forget`, leaving the
+// `AmbiguousIfForget<_>` argument ambiguous and failing to compile; with the
+// negative impl only the blanket impl applies.
 #[cfg(feature = "nightly")]
 const _: fn() = || {
     trait AmbiguousIfForget<A> {
@@ -20,8 +21,12 @@ const _: fn() = || {
     impl<T: ?Sized> AmbiguousIfForget<()> for T {}
     impl<T: ?Sized + std::marker::Forget> AmbiguousIfForget<u8> for T {}
 
+    fn assert_forget<T: std::marker::Forget>() {}
+
     let _ = <Generator<'static, (), ()> as AmbiguousIfForget<_>>::marker;
     let _ = <LocalGenerator<'static, (), ()> as AmbiguousIfForget<_>>::marker;
+    assert_forget::<StaticGenerator<(), ()>>();
+    assert_forget::<StaticLocalGenerator<(), ()>>();
 };
 
 // Exhausts the current stack without relying on tail-call optimization, so
@@ -1269,6 +1274,70 @@ fn test_tls_context_across_threads() {
         });
         handle.join().unwrap();
     }
+}
+
+#[test]
+fn test_static_generator() {
+    let mut g = Gn::<()>::new_scoped_static(|mut s| {
+        s.yield_with(1u32);
+        s.yield_with(2u32);
+        3u32
+    });
+    assert_eq!(g.next(), Some(1));
+    assert_eq!(g.next(), Some(2));
+    assert_eq!(g.next(), Some(3));
+    assert!(g.is_done());
+
+    // re-init through the DerefMut to the underlying GeneratorObj
+    g.scoped_init(|mut s| {
+        s.yield_with(4u32);
+        5u32
+    });
+    assert_eq!(g.next(), Some(4));
+    assert_eq!(g.next(), Some(5));
+    assert!(g.is_done());
+
+    // Iterator
+    let g = Gn::<()>::new_scoped_static(|mut s| {
+        s.yield_with(10u32);
+        11u32
+    });
+    assert_eq!(g.collect::<Vec<_>>(), vec![10, 11]);
+
+    // a local static generator accepts non-Send closures
+    let x = std::rc::Rc::new(std::cell::Cell::new(0));
+    let x1 = x.clone();
+    let mut l = Gn::<()>::new_scoped_local_static(move |mut s| {
+        x1.set(1);
+        s.yield_with(6u32);
+        x1.set(2);
+        7u32
+    });
+    assert_eq!(l.next(), Some(6));
+    assert_eq!(x.get(), 1);
+    assert_eq!(l.next(), Some(7));
+    assert_eq!(x.get(), 2);
+
+    // a `'static` generator converts to and from `StaticGenerator`
+    let g: Generator<'static, (), u32> = Gn::<()>::new_scoped(|mut s| {
+        s.yield_with(8u32);
+        9u32
+    });
+    let mut g: StaticGenerator<(), u32> = g.into();
+    assert_eq!(g.next(), Some(8));
+    assert_eq!(g.next(), Some(9));
+    let g: Generator<'static, (), u32> = g.into();
+    assert!(g.is_done());
+
+    // leaking a StaticGenerator is safe
+    let g = Gn::<()>::new_scoped_static(|mut s| {
+        s.yield_with(12u32);
+        13u32
+    });
+    let raw = g.into_raw();
+    let mut g = unsafe { StaticGenerator::<(), u32>::from_raw(raw) };
+    assert_eq!(g.next(), Some(12));
+    assert_eq!(g.next(), Some(13));
 }
 
 #[test]

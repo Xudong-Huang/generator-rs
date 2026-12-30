@@ -9,11 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- With the `nightly` feature, generators are `!Forget` using the unstable
-  `Forget` auto trait, so safe code cannot leak a suspended generator and the
-  borrows its body holds (issue #59). APIs requiring `T: Forget` now reject
-  generators; once the compiler enforces implicit `Forget` bounds, so will
-  `std::mem::forget` and other leaking APIs.
+- `StaticGenerator` and `StaticLocalGenerator` wrap a `'static` generator, so
+  they can be created from `'static` closures and leaked safely. They are
+  constructed with `Gn::new_scoped_static`, `Gn::new_scoped_local_static`,
+  `Gn::new_scoped_opt_static` and `Gn::new_scoped_opt_local_static`, and
+  implement `Forget` with the `nightly` feature.
+- With the `nightly` feature, borrowing generators are `!Forget` using the
+  unstable `Forget` auto trait, so safe code cannot leak a suspended generator
+  and the borrows its body holds (issue #59). APIs requiring `T: Forget` now
+  reject generators; once the compiler enforces implicit `Forget` bounds, so
+  will `std::mem::forget` and other leaking APIs.
 
 ### Changed
 

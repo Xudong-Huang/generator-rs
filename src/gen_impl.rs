@@ -14,6 +14,7 @@ use crate::stack::{overflow, Func, Stack, StackBox};
 use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
 use std::panic;
 use std::thread;
 
@@ -180,6 +181,141 @@ impl<'a, A, T> LocalGenerator<'a, A, T> {
         A: 'a,
     {
         self.gen.scoped_init(f);
+    }
+}
+
+/// A generator that cannot borrow non-`'static` data.
+///
+/// Unlike [`Generator`] and [`LocalGenerator`], `StaticGenerator` has no
+/// lifetime parameter: it can only be created from `'static` closures and
+/// values, so its body can never hold a borrow that outlives the generator's
+/// lifetime. Forgetting it therefore only leaks its stack and the resources
+/// on it, which is safe; with the `nightly` feature it implements `Forget`,
+/// while [`Generator`] and [`LocalGenerator`] are `!Forget`.
+///
+/// `StaticGenerator` derefs to the underlying `GeneratorObj`, so all
+/// generator operations (`resume`, `send`, `cancel`, ...) are available
+/// directly. `LOCAL` selects the [`LocalGenerator`]-style variant that
+/// accepts non-`Send` closures; use [`StaticLocalGenerator`] for that.
+#[cfg_attr(
+    feature = "nightly",
+    doc = r#"
+With the `nightly` feature, `StaticGenerator` implements `Forget`:
+
+```
+#![feature(forget_trait)]
+fn assert_forget<T: std::marker::Forget>() {}
+
+assert_forget::<generator::StaticGenerator<(), ()>>();
+```
+"#
+)]
+pub struct StaticGenerator<A, T, const LOCAL: bool = false>
+where
+    A: 'static,
+    T: 'static,
+{
+    gen: GeneratorObj<'static, A, T, LOCAL>,
+}
+
+/// A `'static` local generator that can be forgotten and cannot be sent to
+/// another thread.
+///
+/// See [`StaticGenerator`].
+pub type StaticLocalGenerator<A, T> = StaticGenerator<A, T, true>;
+
+// A `StaticGenerator` wraps a `GeneratorObj<'static, ...>`, whose closure and
+// values cannot borrow non-`'static` data, so forgetting it only leaks the
+// stack and its resources. Because this type has no lifetime parameter, the
+// positive impl does not specialize on `'static` and does not conflict with
+// the negative impl on `GeneratorObj`.
+#[cfg(feature = "nightly")]
+unsafe impl<A: 'static, T: 'static, const LOCAL: bool> std::marker::Forget
+    for StaticGenerator<A, T, LOCAL>
+{
+}
+
+impl<A: 'static, T: 'static, const LOCAL: bool> Deref for StaticGenerator<A, T, LOCAL> {
+    type Target = GeneratorObj<'static, A, T, LOCAL>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.gen
+    }
+}
+
+impl<A: 'static, T: 'static, const LOCAL: bool> DerefMut for StaticGenerator<A, T, LOCAL> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.gen
+    }
+}
+
+impl<A: 'static, T: 'static, const LOCAL: bool> StaticGenerator<A, T, LOCAL> {
+    /// Consumes the `StaticGenerator`, returning a wrapped raw pointer.
+    ///
+    /// The pointer owns the generator and its stack. It must be reclaimed
+    /// exactly once with [`from_raw`](Self::from_raw) on the matching
+    /// generator type, or leaked deliberately. Unlike `GeneratorObj::into_raw`,
+    /// this is safe: a `StaticGenerator` has no non-`'static` borrows to
+    /// invalidate if it is leaked.
+    #[inline]
+    pub fn into_raw(self) -> *mut usize {
+        self.gen.into_raw_inner()
+    }
+
+    /// Constructs a `StaticGenerator` from a raw pointer.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must be a non-null pointer returned by
+    /// [`into_raw`](Self::into_raw) (or by `into_raw` on a `GeneratorObj` with
+    /// `'a = 'static`), reconstructed exactly once with the same `A`, `T` and
+    /// `LOCAL` parameters it was created with. Reconstructing a pointer from a
+    /// generator with a shorter lifetime would let its borrowed data be
+    /// invalidated while the generator is still alive.
+    #[inline]
+    pub unsafe fn from_raw(raw: *mut usize) -> Self {
+        Self {
+            gen: GeneratorObj::from_raw(raw),
+        }
+    }
+}
+
+impl<A: 'static, T: 'static, const LOCAL: bool> From<GeneratorObj<'static, A, T, LOCAL>>
+    for StaticGenerator<A, T, LOCAL>
+{
+    #[inline]
+    fn from(gen: GeneratorObj<'static, A, T, LOCAL>) -> Self {
+        Self { gen }
+    }
+}
+
+impl<A: 'static, T: 'static, const LOCAL: bool> From<StaticGenerator<A, T, LOCAL>>
+    for GeneratorObj<'static, A, T, LOCAL>
+{
+    #[inline]
+    fn from(g: StaticGenerator<A, T, LOCAL>) -> Self {
+        g.gen
+    }
+}
+
+impl<T: 'static, const LOCAL: bool> Iterator for StaticGenerator<(), T, LOCAL> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        self.gen.resume()
+    }
+}
+
+impl<A: 'static, T: 'static, const LOCAL: bool> fmt::Debug for StaticGenerator<A, T, LOCAL> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "StaticGenerator<{}, Output={}, Local={}> {{ ... }}",
+            std::any::type_name::<A>(),
+            std::any::type_name::<T>(),
+            LOCAL
+        )
     }
 }
 
@@ -432,6 +568,68 @@ impl<A> Gn<A> {
         let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
         gen.scoped_init(f);
         LocalGenerator { gen }
+    }
+
+    /// create a static scoped generator with default stack size
+    ///
+    /// The closure must be `Send` and `'static`, so the generator cannot
+    /// borrow non-`'static` data. The returned [`StaticGenerator`] can be
+    /// forgotten safely and, with the `nightly` feature, implements `Forget`.
+    pub fn new_scoped_static<T, F>(f: F) -> StaticGenerator<A, T>
+    where
+        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + Send + 'static,
+        T: Send + 'static,
+        A: Send + 'static,
+    {
+        Self::new_scoped_opt_static(DEFAULT_STACK_SIZE, f)
+    }
+
+    /// create a static scoped local generator with default stack size
+    ///
+    /// The closure must be `'static`, so the generator cannot borrow
+    /// non-`'static` data. The returned [`StaticLocalGenerator`] can be
+    /// forgotten safely and, with the `nightly` feature, implements `Forget`.
+    pub fn new_scoped_local_static<T, F>(f: F) -> StaticLocalGenerator<A, T>
+    where
+        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + 'static,
+        T: 'static,
+        A: 'static,
+    {
+        Self::new_scoped_opt_local_static(DEFAULT_STACK_SIZE, f)
+    }
+
+    /// create a static scoped generator with specified stack size
+    ///
+    /// `size` is the stack size in `usize` words (not bytes), matching
+    /// [`DEFAULT_STACK_SIZE`].
+    pub fn new_scoped_opt_static<T, F>(size: usize, f: F) -> StaticGenerator<A, T>
+    where
+        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + Send + 'static,
+        T: Send + 'static,
+        A: Send + 'static,
+    {
+        let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
+        gen.scoped_init(f);
+        StaticGenerator {
+            gen: Generator { gen },
+        }
+    }
+
+    /// create a static scoped local generator with specified stack size
+    ///
+    /// `size` is the stack size in `usize` words (not bytes), matching
+    /// [`DEFAULT_STACK_SIZE`].
+    pub fn new_scoped_opt_local_static<T, F>(size: usize, f: F) -> StaticLocalGenerator<A, T>
+    where
+        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + 'static,
+        T: 'static,
+        A: 'static,
+    {
+        let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
+        gen.scoped_init(f);
+        StaticGenerator {
+            gen: LocalGenerator { gen },
+        }
     }
 }
 
