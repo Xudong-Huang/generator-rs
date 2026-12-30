@@ -419,7 +419,7 @@ fn test_cancel_coroutine_prompts() {
     let guard_unwound = unwound.clone();
     // cancelling resumes the body with a panic to unwind it, which needs the
     // same stack headroom as any other panic inside a generator
-    let mut g = Gn::<()>::new_opt(PANIC_TEST_STACK_SIZE, move || {
+    let mut g = Gn::<()>::new_coroutine_opt(PANIC_TEST_STACK_SIZE, move || {
         let _guard = Guard(guard_unwound);
         co_yield_with(0u32);
         // must not run: the coroutine is canceled while suspended here
@@ -427,8 +427,6 @@ fn test_cancel_coroutine_prompts() {
         co_yield_with(1u32);
         2u32
     });
-    // mark the generator as a coroutine
-    g.set_local_data(std::ptr::dangling_mut::<u8>());
 
     assert_eq!(g.next(), Some(0));
     g.cancel();
@@ -455,7 +453,7 @@ fn test_cancel_coroutine_cannot_be_swallowed() {
 
     let unwound = Arc::new(AtomicBool::new(false));
     let guard_unwound = unwound.clone();
-    let mut g = Gn::<()>::new_opt(PANIC_TEST_STACK_SIZE, move || {
+    let mut g = Gn::<()>::new_coroutine_opt(PANIC_TEST_STACK_SIZE, move || {
         let _guard = Guard(guard_unwound);
         // The canceled coroutine resumes inside this call with a `Cancel`
         // panic. Swallow it and try to suspend again: the second yield must
@@ -465,7 +463,6 @@ fn test_cancel_coroutine_cannot_be_swallowed() {
         co_yield_with(1u32);
         2u32
     });
-    g.set_local_data(std::ptr::dangling_mut::<u8>());
 
     assert_eq!(g.next(), Some(0));
     g.cancel();
@@ -496,13 +493,12 @@ fn test_drop_coroutine_does_not_run_user_code() {
     {
         // dropping resumes the body with a panic to unwind it, which needs
         // the same stack headroom as any other panic inside a generator
-        let mut g = Gn::<()>::new_opt(PANIC_TEST_STACK_SIZE, move || {
+        let mut g = Gn::<()>::new_coroutine_opt(PANIC_TEST_STACK_SIZE, move || {
             let _guard = Guard(guard_unwound);
             co_yield_with(0u32);
             ran_in_body.store(true, Ordering::SeqCst);
             1u32
         });
-        g.set_local_data(std::ptr::dangling_mut::<u8>());
         assert_eq!(g.next(), Some(0));
         // dropped while suspended: the body must unwind (so the guard's
         // destructor runs), not resume past the yield
@@ -627,9 +623,9 @@ fn test_local_data() {
     static LOCAL: u8 = 0;
     let local = &LOCAL as *const u8 as *mut u8;
 
-    let mut g = Gn::<()>::new_opt(0x800, || {
+    let mut g = Gn::<()>::new_coroutine_opt(0x800, || {
         let expected = &LOCAL as *const u8 as *mut u8;
-        // the free function finds the running generator's local data
+        // the free function finds the running coroutine's local data
         assert_eq!(get_local_data(), expected);
         1u32
     });
@@ -640,8 +636,8 @@ fn test_local_data() {
 
 #[test]
 fn test_coroutine_panic_data() {
-    let mut g: Generator<'_, (), u32> = Gn::<()>::new_opt(PANIC_TEST_STACK_SIZE, || panic!("boom"));
-    g.set_local_data(std::ptr::dangling_mut::<u8>());
+    let mut g: StaticGenerator<(), u32> =
+        Gn::<()>::new_coroutine_opt(PANIC_TEST_STACK_SIZE, || panic!("boom"));
     assert_eq!(g.next(), None);
     assert!(g.is_done());
 
@@ -1095,10 +1091,8 @@ fn test_re_init_after_cancel_clears_stale_para() {
 
 #[test]
 fn test_re_init_clears_panic_data() {
-    let mut g: Generator<'_, (), u32> = Gn::<()>::new_opt(PANIC_TEST_STACK_SIZE, || panic!("boom"));
-    // mark it as a coroutine, so the panic is stored instead of being
-    // re-raised by `resume`
-    g.set_local_data(std::ptr::dangling_mut::<u8>());
+    let mut g: StaticGenerator<(), u32> =
+        Gn::<()>::new_coroutine_opt(PANIC_TEST_STACK_SIZE, || panic!("boom"));
     assert_eq!(g.next(), None);
     assert!(g.is_done());
 
@@ -1110,7 +1104,6 @@ fn test_re_init_clears_panic_data() {
         g.get_panic_data().is_none(),
         "re-init kept the old panic data for a coroutine"
     );
-    g.set_local_data(std::ptr::null_mut());
     assert_eq!(g.next(), Some(1));
     assert!(g.is_done());
 }
@@ -1249,16 +1242,17 @@ fn test_tls_context_across_threads() {
     let local_addr = &LOCAL as *const u8 as usize;
 
     for _ in 0..8 {
-        let mut g = Gn::<()>::new_scoped(move |mut s| {
+        let mut g = Gn::<()>::new_coroutine_opt(0x800, move || {
             assert!(is_generator());
+            assert!(is_coroutine());
             assert_eq!(get_local_data(), local_addr as *mut u8);
-            s.yield_(1u32);
+            co_yield_with(1u32);
 
             // Resumed on a second thread: the TLS root must be resolved for
             // that thread, not the one the generator was created on.
             assert!(is_generator());
             assert_eq!(get_local_data(), local_addr as *mut u8);
-            s.yield_(2u32);
+            co_yield_with(2u32);
 
             assert!(is_generator());
             assert_eq!(get_local_data(), local_addr as *mut u8);
@@ -1342,24 +1336,69 @@ fn test_static_generator() {
 
 #[test]
 fn test_static_coroutine_generator() {
-    // `new_opt_static` binds the context slots for the coroutine helpers
-    let mut g = Gn::<u32>::new_opt_static(0x800, || {
+    assert!(!is_coroutine());
+
+    // default stack size coroutine constructor
+    let mut g = Gn::<()>::new_coroutine(|| {
+        assert!(is_coroutine());
+        co_yield_with(1u32);
+        2u32
+    });
+    assert_eq!(g.resume(), Some(1));
+    assert_eq!(g.resume(), Some(2));
+    assert!(g.is_done());
+
+    // `new_coroutine_opt` marks the context as a coroutine and binds the
+    // context slots for the coroutine helpers; no local data is needed.
+    let mut g = Gn::<u32>::new_coroutine_opt(0x800, || {
+        assert!(is_coroutine());
         let x = co_get_yield::<u32>().unwrap();
         co_yield_with(x * 2);
         x
     });
-    g.set_local_data(std::ptr::dangling_mut::<u8>());
     assert_eq!(g.send(5), 10);
     assert_eq!(g.resume(), Some(5));
     assert!(g.is_done());
+    assert!(!is_coroutine());
 
-    // re-initializing a static generator keeps the slots bound
+    // re-initializing keeps the coroutine flag and the slots bound
     g.init_code(|| {
+        assert!(is_coroutine());
         co_yield_with(6u32);
         7u32
     });
     assert_eq!(g.resume(), Some(6));
     assert_eq!(g.resume(), Some(7));
+    assert!(g.is_done());
+
+    // a panic inside a coroutine body is stored for get_panic_data instead of
+    // being propagated out of resume
+    let mut g: StaticGenerator<(), u32> =
+        Gn::<()>::new_coroutine_opt(PANIC_TEST_STACK_SIZE, || {
+            assert!(is_coroutine());
+            panic!("coroutine boom");
+        });
+    assert_eq!(g.resume(), None);
+    assert!(g.is_done());
+    let panic = g.get_panic_data().expect("coroutine panic data");
+    let msg = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(msg, Some("coroutine boom"));
+}
+
+#[test]
+fn test_local_data_does_not_mark_coroutine() {
+    // local data alone no longer marks a generator as a coroutine; only the
+    // dedicated coroutine constructors do
+    let mut g = Gn::<()>::new_opt_static(0x800, || {
+        assert!(!is_coroutine());
+        assert_eq!(get_local_data(), std::ptr::null_mut());
+        1u32
+    });
+    g.set_local_data(std::ptr::dangling_mut::<u8>());
+    assert_eq!(g.resume(), Some(1));
     assert!(g.is_done());
 }
 

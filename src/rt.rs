@@ -133,9 +133,9 @@ fn unbound_slot(msg: &str) -> ! {
 /// `_ref` and `local_data` on every yield in addition to `regs`, so those
 /// follow `regs`. On x86_64 Unix they fill the cache line after the register
 /// context exactly (`child` takes the remaining word), while on Windows no
-/// field straddles a cache line. `err` is checked when a generator resumes,
-/// and `stack_guard`/`overflowed` are only used by the overflow handler and
-/// drop path, so they come last.
+/// field straddles a cache line. `err` and `is_coroutine` are checked when a
+/// generator resumes, and `stack_guard`/`overflowed` are only used by the
+/// overflow handler and drop path, so they come last.
 #[repr(C)]
 #[repr(align(128))]
 pub struct Context {
@@ -158,6 +158,10 @@ pub struct Context {
     pub local_data: *mut u8,
     /// propagate panic
     pub err: Option<Box<dyn Any + Send>>,
+    /// whether this context was created as a coroutine
+    ///
+    /// Set by the coroutine constructors (`Gn::new_coroutine*`).
+    pub is_coroutine: bool,
     /// cached stack guard for fast path
     pub stack_guard: (usize, usize),
     /// the overflow handler detected an overflow for this stack
@@ -182,6 +186,7 @@ impl Context {
             _ref: REF_ACTIVE, // not idle: nothing has been installed yet
             local_data: ptr::null_mut(),
             err: None,
+            is_coroutine: false,
             stack_guard: (0, 0),
             overflowed: false,
         }
@@ -309,7 +314,7 @@ impl ContextStack {
         while !std::ptr::eq(ctx, self.root) {
             // SAFETY: every context on the parent chain is a live allocation
             // held by the context stack or by a suspended generator.
-            if unsafe { !(*ctx).local_data.is_null() } {
+            if unsafe { (*ctx).is_coroutine } {
                 // SAFETY: as above; the returned reference is the running
                 // coroutine context.
                 return Some(unsafe { &mut *ctx });
@@ -380,6 +385,29 @@ pub fn is_generator() -> bool {
     // SAFETY: `env.root` points to the leaked thread root. Reading `child`
     // through the raw pointer avoids creating an aliasing `&mut` to the root.
     unsafe { !(*env.root).child.is_null() }
+}
+
+/// check if the current context is a coroutine
+///
+/// Coroutines created with `Gn::new_coroutine`/`Gn::new_coroutine_opt` carry a
+/// flag on their context, so this returns immediately for the running
+/// coroutine without walking the context stack. When the running context is a
+/// normal generator nested inside a coroutine, this walks the context stack to
+/// find the enclosing coroutine, matching `co_ctx`.
+#[inline]
+pub fn is_coroutine() -> bool {
+    let env = ContextStack::current();
+
+    // SAFETY: `env.root` points to the leaked thread root, and `parent` is
+    // the currently running context (the root itself on a plain thread).
+    let top = unsafe { (*env.root).parent };
+    if unsafe { (*top).is_coroutine } {
+        return true;
+    }
+    if ptr::eq(top, env.root) {
+        return false;
+    }
+    env.co_ctx().is_some()
 }
 
 /// get the current context local data
@@ -463,6 +491,7 @@ mod test {
     fn test_is_context() {
         // this is the root context
         assert!(!is_generator());
+        assert!(!is_coroutine());
     }
 
     /// Exercise the stack link operations without switching stacks, so they
@@ -483,19 +512,35 @@ mod test {
         assert!(is_generator());
         assert!(std::ptr::eq(env.top() as *const Context, ctx));
 
-        // A context without local data is not a coroutine context.
+        // A plain generator context is not a coroutine.
+        assert!(!is_coroutine());
         assert!(env.co_ctx().is_none());
+
+        // The coroutine flag marks it as a coroutine.
         unsafe {
-            (*ctx).local_data = ptr::dangling_mut::<u8>();
+            (*ctx).is_coroutine = true;
         }
+        assert!(is_coroutine());
         assert!(std::ptr::eq(
             env.co_ctx().expect("coroutine context") as *const Context,
             ctx
         ));
+        unsafe {
+            (*ctx).is_coroutine = false;
+        }
+        assert!(!is_coroutine());
+
+        // Local data alone no longer marks a coroutine.
+        unsafe {
+            (*ctx).local_data = ptr::dangling_mut::<u8>();
+        }
+        assert!(!is_coroutine());
+        assert!(env.co_ctx().is_none());
 
         let parent = env.pop_context(ctx);
         assert!(std::ptr::eq(parent as *const Context, env.root));
         assert!(!is_generator());
+        assert!(!is_coroutine());
 
         unsafe {
             // Off-stack again: the self marker was restored.
