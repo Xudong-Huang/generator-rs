@@ -658,6 +658,30 @@ impl<A: Any> Gn<A> {
         gen.init_code(f);
         Generator { gen }
     }
+
+    /// create a new static generator with specified stack size
+    ///
+    /// This is the static counterpart of [`new_opt`](Self::new_opt): it binds
+    /// the context slots used by the coroutine helpers
+    /// ([`co_yield_with`](crate::co_yield_with),
+    /// [`co_get_yield`](crate::co_get_yield),
+    /// [`co_set_para`](crate::co_set_para)) and returns a [`StaticGenerator`],
+    /// which can be forgotten safely and, with the `nightly` feature,
+    /// implements `Forget`.
+    ///
+    /// `size` is the stack size in `usize` words (not bytes), matching
+    /// [`DEFAULT_STACK_SIZE`].
+    pub fn new_opt_static<T: Any, F>(size: usize, f: F) -> StaticGenerator<A, T>
+    where
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
+        gen.init_context();
+        gen.init_code(f);
+        StaticGenerator {
+            gen: Generator { gen },
+        }
+    }
 }
 
 /// `GeneratorImpl`

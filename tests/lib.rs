@@ -1341,6 +1341,29 @@ fn test_static_generator() {
 }
 
 #[test]
+fn test_static_coroutine_generator() {
+    // `new_opt_static` binds the context slots for the coroutine helpers
+    let mut g = Gn::<u32>::new_opt_static(0x800, || {
+        let x = co_get_yield::<u32>().unwrap();
+        co_yield_with(x * 2);
+        x
+    });
+    g.set_local_data(std::ptr::dangling_mut::<u8>());
+    assert_eq!(g.send(5), 10);
+    assert_eq!(g.resume(), Some(5));
+    assert!(g.is_done());
+
+    // re-initializing a static generator keeps the slots bound
+    g.init_code(|| {
+        co_yield_with(6u32);
+        7u32
+    });
+    assert_eq!(g.resume(), Some(6));
+    assert_eq!(g.resume(), Some(7));
+    assert!(g.is_done());
+}
+
+#[test]
 fn test_into_raw_from_raw() {
     let g = Gn::<()>::new_scoped(|mut s| {
         s.yield_(1u32);
