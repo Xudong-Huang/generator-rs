@@ -17,10 +17,10 @@ use crate::reg_context::RegContext;
 // yield point. `REF_CANCELLED` is sticky: while it is set, yield points
 // refuse to suspend and re-raise instead, so a body that catches the cancel
 // panic cannot park itself on a stack that is about to be released.
-pub(crate) const REF_IDLE: usize = 0;
-pub(crate) const REF_ACTIVE: usize = 1;
-pub(crate) const REF_CANCELLED: usize = 2;
-pub(crate) const REF_STATE_MASK: usize = 0x3;
+pub(crate) const REF_IDLE: u32 = 0;
+pub(crate) const REF_ACTIVE: u32 = 1;
+pub(crate) const REF_CANCELLED: u32 = 2;
+pub(crate) const REF_STATE_MASK: u32 = 0x3;
 
 thread_local! {
     // each thread has it's own generator context stack
@@ -130,10 +130,12 @@ fn unbound_slot(msg: &str) -> ! {
 ///
 /// Fields are ordered for the hot yield/resume paths. Coroutines (for example
 /// the MAY crate, which uses the non-scoped API) touch `parent`, `para`, `ret`,
-/// `_ref` and `local_data` on every yield in addition to `regs`, so those
-/// follow `regs`. On x86_64 Unix they fill the cache line after the register
-/// context exactly (`child` takes the remaining word), while on Windows no
-/// field straddles a cache line. `err` and `is_coroutine` are checked when a
+/// `_ref`, `is_coroutine` and `local_data` on every yield in addition to
+/// `regs`, so those follow `regs`. On x86_64 Unix they fill the cache line
+/// after the register context exactly: `_ref` is a `u32` and shares its word
+/// with the `is_coroutine` flag, keeping the flag in the hot line. On Windows
+/// the larger register context pushes `_ref`, `is_coroutine` and `local_data`
+/// into the next line, still together with `err`. `err` is checked when a
 /// generator resumes, and `stack_guard`/`overflowed` are only used by the
 /// overflow handler and drop path, so they come last.
 #[repr(C)]
@@ -153,15 +155,15 @@ pub struct Context {
     ///
     /// The low bits hold the run state, see `REF_IDLE`/`REF_ACTIVE`/
     /// `REF_CANCELLED`.
-    pub _ref: usize,
-    /// context local storage
-    pub local_data: *mut u8,
-    /// propagate panic
-    pub err: Option<Box<dyn Any + Send>>,
+    pub _ref: u32,
     /// whether this context was created as a coroutine
     ///
     /// Set by the coroutine constructors (`Gn::new_coroutine*`).
     pub is_coroutine: bool,
+    /// context local storage
+    pub local_data: *mut u8,
+    /// propagate panic
+    pub err: Option<Box<dyn Any + Send>>,
     /// cached stack guard for fast path
     pub stack_guard: (usize, usize),
     /// the overflow handler detected an overflow for this stack
@@ -174,6 +176,12 @@ pub struct Context {
     pub overflowed: bool,
 }
 
+// On x86_64 Unix the 64-byte register context is followed by the hot fields
+// exactly filling the next cache line; `is_coroutine` shares `_ref`'s word and
+// must stay in that line.
+#[cfg(all(target_arch = "x86_64", unix))]
+const _: () = assert!(std::mem::offset_of!(Context, is_coroutine) < 128);
+
 impl Context {
     /// return a default generator context
     pub fn new() -> Context {
@@ -184,9 +192,9 @@ impl Context {
             ret: Slot::UNBOUND,
             child: ptr::null_mut(),
             _ref: REF_ACTIVE, // not idle: nothing has been installed yet
+            is_coroutine: false,
             local_data: ptr::null_mut(),
             err: None,
-            is_coroutine: false,
             stack_guard: (0, 0),
             overflowed: false,
         }
