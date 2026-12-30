@@ -129,11 +129,18 @@ pub fn yield_from<A: Any, T: Any>(mut g: Generator<A, T>) -> Option<A> {
 /// Yield a value from a coroutine context, resuming with a sent value.
 ///
 /// Unlike generators, coroutines can yield indefinitely and their parent may
-/// send values back. This function properly handles cancellation by panicking
-/// if the coroutine has been cancelled while suspended.
+/// send values back. The current context must be a coroutine created with
+/// `Gn::new_coroutine` or `Gn::new_coroutine_opt`.
+///
+/// # Panics
+///
+/// Panics if called outside a coroutine context, or if the coroutine was
+/// cancelled while suspended.
 pub fn co_yield_with<T: Any>(v: T) {
     let env = ContextStack::current();
-    let context = env.co_ctx().unwrap();
+    let context = env
+        .co_ctx()
+        .expect("co_yield_with called outside a coroutine context");
 
     // check the context, already checked in co_ctx()
     // if !context.is_generator() {
@@ -168,22 +175,31 @@ pub fn co_yield_with<T: Any>(v: T) {
 
 /// Get the parameter sent to the current coroutine via `send()`.
 ///
-/// Returns `None` if no value has been sent, or if called outside a coroutine context.
-/// This is the coroutine equivalent of `get_yield()` but uses the coroutine's own
-/// parameter storage instead of the generic context.
+/// Returns `None` if no value has been sent yet. This is the coroutine
+/// equivalent of `get_yield()` but uses the coroutine's own parameter storage
+/// instead of the generic context.
+///
+/// # Panics
+///
+/// Panics if called outside a coroutine context.
 pub fn co_get_yield<A: Any>() -> Option<A> {
     ContextStack::current()
         .co_ctx()
-        .and_then(|ctx| ctx.get_para())
+        .expect("co_get_yield called outside a coroutine context")
+        .get_para()
 }
 
 /// Set a parameter in the current coroutine context for the parent to receive.
 ///
 /// This allows coroutines to set a value that will be returned when the parent
-/// resumes after a `co_yield_with()`. Only has effect when called from within
-/// a coroutine; silently does nothing if called outside a coroutine context.
+/// resumes after a `co_yield_with()`.
+///
+/// # Panics
+///
+/// Panics if called outside a coroutine context.
 pub fn co_set_para<A: Any>(para: A) {
-    if let Some(ctx) = ContextStack::current().co_ctx() {
-        ctx.set_para(para)
-    }
+    ContextStack::current()
+        .co_ctx()
+        .expect("co_set_para called outside a coroutine context")
+        .set_para(para)
 }

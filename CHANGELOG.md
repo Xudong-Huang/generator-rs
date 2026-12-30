@@ -23,14 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running context and returns immediately; a normal generator nested in a
   coroutine falls back to walking the context stack. A non-null `local_data` no
   longer marks a generator as a coroutine.
+
+### Changed
+
+- `co_yield_with`, `co_get_yield` and `co_set_para` now panic when called
+  outside a coroutine context instead of returning `None` or doing nothing, and
+  their documentation states the panic.
 - With the `nightly` feature, borrowing generators are `!Forget` using the
   unstable `Forget` auto trait, so safe code cannot leak a suspended generator
   and the borrows its body holds (issue #59). APIs requiring `T: Forget` now
   reject generators; once the compiler enforces implicit `Forget` bounds, so
   will `std::mem::forget` and other leaking APIs.
-
-### Changed
-
 - With the `nightly` feature, `into_raw` is `unsafe`, because leaking a
   `!Forget` generator bypasses the destructor guarantee. It uses an internal
   forget helper that does not require `T: Forget` instead of `std::mem::forget`.

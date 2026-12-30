@@ -670,6 +670,35 @@ fn test_yield_with_from_functor_context() {
 }
 
 #[test]
+#[should_panic(expected = "co_yield_with called outside a coroutine context")]
+fn test_co_yield_with_outside_coroutine() {
+    co_yield_with(0u32);
+}
+
+#[test]
+#[should_panic(expected = "co_get_yield called outside a coroutine context")]
+fn test_co_get_yield_outside_coroutine() {
+    let _ = co_get_yield::<u32>();
+}
+
+#[test]
+#[should_panic(expected = "co_set_para called outside a coroutine context")]
+fn test_co_set_para_outside_coroutine() {
+    co_set_para(0u32);
+}
+
+#[test]
+#[should_panic(expected = "co_get_yield called outside a coroutine context")]
+fn test_co_helpers_reject_plain_generator() {
+    // a normal generator is not a coroutine context
+    let mut g = Gn::<()>::new_opt_static(0x800, || {
+        let _ = co_get_yield::<u32>();
+        1u32
+    });
+    let _ = g.resume();
+}
+
+#[test]
 fn test_yield_from_generator_context() {
     let mut g = Gn::<()>::new(|| {
         let mut g1 = Gn::<()>::new(|| {
