@@ -75,6 +75,10 @@ jobs:
       - name: Test Release
         run: cross test --target ${{ matrix.target.tool }} --release
 
+      - name: Test nightly feature
+        if: matrix.channel == 'nightly' && matrix.target.name == 'Linux-x64'
+        run: cross test --target ${{ matrix.target.tool }} --features nightly
+
   windows-i686:
     # 32-bit Windows can run natively (WoW64) but is not the host triple, so
     # it is tested with plain cargo instead of `cross`.

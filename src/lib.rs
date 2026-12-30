@@ -5,6 +5,15 @@
 
 #![deny(warnings, missing_docs)]
 #![allow(deprecated)]
+// The `nightly` feature enables the libtest benchmarks and marks generators as
+// `!Forget` with the unstable `Forget` auto trait, so safe code cannot leak a
+// suspended generator and the borrows its body holds (issue #59). The feature
+// gates below require a nightly compiler.
+#![cfg_attr(
+    feature = "nightly",
+    feature(forget_trait, negative_impls, min_specialization)
+)]
+#![cfg_attr(feature = "nightly", allow(incomplete_features))]
 
 #[macro_use]
 extern crate log;

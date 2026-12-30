@@ -1,9 +1,28 @@
 #![allow(deprecated)]
 #![allow(unused_assignments)]
+#![cfg_attr(feature = "nightly", feature(forget_trait))]
+#![cfg_attr(feature = "nightly", allow(incomplete_features))]
 
 extern crate generator;
 
 use generator::*;
+
+// Under the `nightly` feature generators are `!Forget`, so safe code cannot
+// leak a suspended generator and the borrows its body holds (issue #59).
+// `Generator` would satisfy both impls below if it implemented `Forget`,
+// leaving the `AmbiguousIfForget<_>` argument ambiguous and failing to
+// compile; with the negative impl only the blanket impl applies.
+#[cfg(feature = "nightly")]
+const _: fn() = || {
+    trait AmbiguousIfForget<A> {
+        fn marker() {}
+    }
+    impl<T: ?Sized> AmbiguousIfForget<()> for T {}
+    impl<T: ?Sized + std::marker::Forget> AmbiguousIfForget<u8> for T {}
+
+    let _ = <Generator<'static, (), ()> as AmbiguousIfForget<_>>::marker;
+    let _ = <LocalGenerator<'static, (), ()> as AmbiguousIfForget<_>>::marker;
+};
 
 // Exhausts the current stack without relying on tail-call optimization, so
 // release builds cannot turn it into a loop.
@@ -1261,7 +1280,10 @@ fn test_into_raw_from_raw() {
     });
 
     // the raw pointer owns the generator (and its stack) until it is
-    // reconstructed
+    // reconstructed; under `nightly` leaking a `!Forget` generator is unsafe
+    #[cfg(feature = "nightly")]
+    let raw = unsafe { g.into_raw() };
+    #[cfg(not(feature = "nightly"))]
     let raw = g.into_raw();
     let mut g = unsafe { Generator::<(), u32>::from_raw(raw) };
 
@@ -1275,6 +1297,9 @@ fn test_into_raw_from_raw() {
         s.yield_with(4);
         5
     });
+    #[cfg(feature = "nightly")]
+    let raw = unsafe { g.into_raw() };
+    #[cfg(not(feature = "nightly"))]
     let raw = g.into_raw();
     let mut g = unsafe { LocalGenerator::<(), u32>::from_raw(raw) };
     assert_eq!(g.next(), Some(4));

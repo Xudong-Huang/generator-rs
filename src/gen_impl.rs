@@ -37,6 +37,22 @@ pub(crate) fn unlikely(b: bool) -> bool {
     b
 }
 
+/// Leaks `value` without running its destructor.
+///
+/// Unlike `std::mem::forget`, this has no `T: Forget` bound, so it can leak a
+/// `!Forget` generator; callers must uphold the contract of the proposed
+/// `std::mem::forget_unchecked`: the value's destructor will never run, so any
+/// borrows it holds must not be invalidated while it could still be used.
+#[inline]
+unsafe fn forget_unchecked<T>(value: T) {
+    let mut slot = std::mem::MaybeUninit::<T>::uninit();
+    // SAFETY: `slot` is valid for writes, and `MaybeUninit` has no destructor,
+    // so `value` is never dropped.
+    unsafe {
+        std::ptr::write(slot.as_mut_ptr(), value);
+    }
+}
+
 /// the generator obj type, the functor passed to it must be Send
 ///
 /// Dropping a suspended generator force-unwinds its body before releasing
@@ -68,7 +84,45 @@ pub struct GeneratorObj<'a, A, T, const LOCAL: bool> {
 ///     g
 /// }
 /// ```
+#[cfg_attr(
+    feature = "nightly",
+    doc = r#"
+With the `nightly` feature, generators are `!Forget`: a suspended body may
+still borrow data for `'a`, so its destructor must run to unwind it before
+that data can be invalidated. Passing a generator to an API that requires
+`T: Forget` is therefore rejected:
+
+```compile_fail
+#![feature(forget_trait)]
+fn assert_forget<T: std::marker::Forget>() {}
+
+let g = generator::Gn::<()>::new_scoped(|_| ());
+assert_forget(g);
+```
+"#
+)]
 pub type Generator<'a, A, T> = GeneratorObj<'a, A, T, false>;
+
+// A generator may borrow data for `'a`, and it keeps its body's live locals on
+// its own stack until it is dropped. Its `Drop` impl force-unwinds the
+// suspended body, which runs those locals' destructors before the borrows
+// end. Forgetting a generator skips that unwinding and lets the borrowed data
+// be invalidated while the body (or a thread it spawned) may still use it
+// (issue #59). Under nightly, opt out of `Forget` so `std::mem::forget` and
+// other APIs that may forget a value reject a generator once the compiler
+// enforces the `Forget` trait.
+//
+// The impl is emitted through a macro so the unstable `!Trait` syntax is not
+// seen when the `nightly` feature is disabled: the feature gate is checked
+// before `#[cfg]` strips items and would otherwise warn.
+#[cfg(feature = "nightly")]
+macro_rules! impl_generator_not_forget {
+    () => {
+        impl<'a, A, T, const LOCAL: bool> !std::marker::Forget for GeneratorObj<'a, A, T, LOCAL> {}
+    };
+}
+#[cfg(feature = "nightly")]
+impl_generator_not_forget!();
 
 // The stack handles are thread-affine (`Rc`): they all live in the generator's
 // own stack allocation, so moving the generator moves the access to them too
@@ -163,10 +217,39 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
     /// The pointer owns the generator and its stack. It must be reclaimed
     /// exactly once with [`from_raw`](Self::from_raw) on the matching
     /// generator type, or leaked deliberately.
+    ///
+    /// # Safety
+    ///
+    /// With the `nightly` feature a generator is `!Forget`: its destructor
+    /// must run to unwind the suspended body before data borrowed for `'a`
+    /// is invalidated. Because the generator is leaked unless the pointer is
+    /// reclaimed, the caller must ensure that the pointer is passed to
+    /// [`from_raw`](Self::from_raw) before any data borrowed for `'a` goes
+    /// away, or that the generator only borrows `'static` data (so leaking
+    /// it cannot invalidate a borrow).
+    #[cfg(feature = "nightly")]
+    #[inline]
+    pub unsafe fn into_raw(self) -> *mut usize {
+        self.into_raw_inner()
+    }
+
+    /// Consumes the `Generator`, returning a wrapped raw pointer.
+    ///
+    /// The pointer owns the generator and its stack. It must be reclaimed
+    /// exactly once with [`from_raw`](Self::from_raw) on the matching
+    /// generator type, or leaked deliberately.
+    #[cfg(not(feature = "nightly"))]
     #[inline]
     pub fn into_raw(self) -> *mut usize {
+        self.into_raw_inner()
+    }
+
+    #[inline]
+    fn into_raw_inner(self) -> *mut usize {
         let ret = self.gen.as_ptr() as *mut usize;
-        std::mem::forget(self);
+        // SAFETY: `into_raw` transfers ownership of the generator to the
+        // returned pointer; the caller must reconstruct it with `from_raw`.
+        unsafe { forget_unchecked(self) };
         ret
     }
 

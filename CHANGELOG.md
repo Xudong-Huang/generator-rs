@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- With the `nightly` feature, generators are `!Forget` using the unstable
+  `Forget` auto trait, so safe code cannot leak a suspended generator and the
+  borrows its body holds (issue #59). APIs requiring `T: Forget` now reject
+  generators; once the compiler enforces implicit `Forget` bounds, so will
+  `std::mem::forget` and other leaking APIs.
+
+### Changed
+
+- With the `nightly` feature, `into_raw` is `unsafe`, because leaking a
+  `!Forget` generator bypasses the destructor guarantee. It uses an internal
+  forget helper that does not require `T: Forget` instead of `std::mem::forget`.
+
 ## [0.8.17] - 2026-12-18
 
 ### Fixed
