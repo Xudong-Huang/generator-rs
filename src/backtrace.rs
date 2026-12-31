@@ -55,14 +55,32 @@ pub(crate) fn print_overflow(context: &Context, stack: &Stack) {
     eprintln!("stack backtrace:");
     let mut named = false;
     let mut mangled = false;
+    // Module-relative offsets of the frames, grouped by module file, so the
+    // exact `addr2line` command can be printed for each module.
+    let mut modules: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, &addr) in frames.iter().enumerate() {
-        match print_frame(index, addr) {
+        let (frame, module) = print_frame(index, addr);
+        match frame {
             Frame::Named => named = true,
             Frame::Mangled => {
                 named = true;
                 mangled = true;
             }
             Frame::Unnamed => {}
+        }
+        if let Some((file, offset)) = module {
+            if let Some((_, offsets)) = modules.iter_mut().find(|(name, _)| *name == file) {
+                offsets.push(offset);
+            } else {
+                modules.push((file, vec![offset]));
+            }
+        }
+    }
+
+    if !modules.is_empty() {
+        eprintln!("note: locate source files with:");
+        for (file, offsets) in &modules {
+            eprintln!("  {}", addr2line_command(file, offsets));
         }
     }
 
@@ -72,9 +90,48 @@ pub(crate) fn print_overflow(context: &Context, stack: &Stack) {
 
     if frames.len() <= 1 {
         print_no_call_stack_hint();
-    } else if !named {
+    } else if !named && modules.is_empty() {
         print_no_symbols_hint();
     }
+}
+
+/// Build the `addr2line` command that resolves the given module-relative
+/// offsets to source files and lines, demangling Rust symbol names through
+/// `rustfilt`.
+fn addr2line_command(file: &str, offsets: &[usize]) -> String {
+    use std::fmt::Write as _;
+
+    let mut cmd = format!("addr2line -e {} -f -i", shell_quote(file));
+    for &offset in offsets {
+        // Writing to a String cannot fail.
+        let _ = write!(cmd, " 0x{offset:x}");
+    }
+    cmd.push_str(" | rustfilt");
+    cmd
+}
+
+/// Quote `arg` for a POSIX shell when it contains characters that would be
+/// interpreted by the shell.
+fn shell_quote(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'+' | b':' | b'=')
+        });
+    if safe {
+        return arg.to_string();
+    }
+
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// Collect the faulting instruction pointer followed by the return addresses
@@ -191,8 +248,11 @@ fn read_frame(_fp: usize, _lo: usize, _hi: usize) -> Option<(usize, usize)> {
 }
 
 /// Print one frame, resolving it with `dladdr` where available.
+///
+/// Returns how the frame was classified and, when the containing module is
+/// known, its file and the module-relative offset to pass to `addr2line`.
 #[cfg(all(unix, not(target_os = "aix")))]
-fn print_frame(index: usize, addr: usize) -> Frame {
+fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
     use std::ffi::CStr;
 
     // Return addresses point after the call instruction; step back one byte
@@ -228,19 +288,21 @@ fn print_frame(index: usize, addr: usize) -> Frame {
             eprintln!(
                 "{index:4}: 0x{addr:016x} {name}+0x{sym_offset:x} ({file}+0x{module_offset:x})"
             );
-            classify_symbol(&name)
+            let frame = classify_symbol(&name);
+            (frame, Some((file, module_offset)))
         }
         (None, Some((file, module_offset))) => {
             eprintln!("{index:4}: 0x{addr:016x} ({file}+0x{module_offset:x})");
-            Frame::Unnamed
+            (Frame::Unnamed, Some((file, module_offset)))
         }
         (Some((name, sym_offset)), None) => {
             eprintln!("{index:4}: 0x{addr:016x} {name}+0x{sym_offset:x}");
-            classify_symbol(&name)
+            let frame = classify_symbol(&name);
+            (frame, None)
         }
         (None, None) => {
             eprintln!("{index:4}: 0x{addr:016x}");
-            Frame::Unnamed
+            (Frame::Unnamed, None)
         }
     }
 }
@@ -256,9 +318,9 @@ fn classify_symbol(name: &str) -> Frame {
 
 /// Print one frame as a raw address: symbol resolution is not available.
 #[cfg(not(all(unix, not(target_os = "aix"))))]
-fn print_frame(index: usize, addr: usize) -> Frame {
+fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
     eprintln!("{index:4}: 0x{addr:016x}");
-    Frame::Unnamed
+    (Frame::Unnamed, None)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -429,8 +491,21 @@ mod tests {
     }
 
     #[test]
+    fn builds_addr2line_command() {
+        assert_eq!(
+            addr2line_command("/tmp/bin", &[0x416a7, 0x10]),
+            "addr2line -e /tmp/bin -f -i 0x416a7 0x10 | rustfilt"
+        );
+        assert_eq!(
+            addr2line_command("/tmp/my bin", &[0x1]),
+            "addr2line -e '/tmp/my bin' -f -i 0x1 | rustfilt"
+        );
+        assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
+    }
+
+    #[test]
     fn stops_on_out_of_range_frame_pointer() {
-        let stack = vec![0usize; 16];
+        let stack = [0usize; 16];
         let word = std::mem::size_of::<usize>();
         let lo = stack.as_ptr() as usize;
         let hi = (lo + 8 * word) & !(16 - 1);
