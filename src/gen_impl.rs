@@ -200,8 +200,8 @@ impl<'a, A, T> LocalGenerator<'a, A, T> {
 ///
 /// A `'static` [`Generator`] or [`LocalGenerator`] converts into the matching
 /// `StaticGenerator` with `From`/`Into` (for example
-/// `Gn::new_opt(size, f).into()`), which is how non-coroutine static
-/// generators are created.
+/// `Gn::new_opt(size, f).into()` or `Gn::new_scoped(f).into()`), which is how
+/// non-coroutine static generators are created.
 #[cfg_attr(
     feature = "nightly",
     doc = r#"
@@ -577,68 +577,6 @@ impl<A> Gn<A> {
         let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
         gen.scoped_init(f);
         LocalGenerator { gen }
-    }
-
-    /// create a static scoped generator with default stack size
-    ///
-    /// The closure must be `Send` and `'static`, so the generator cannot
-    /// borrow non-`'static` data. The returned [`StaticGenerator`] can be
-    /// forgotten safely and, with the `nightly` feature, implements `Forget`.
-    pub fn new_scoped_static<T, F>(f: F) -> StaticGenerator<A, T>
-    where
-        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + Send + 'static,
-        T: Send + 'static,
-        A: Send + 'static,
-    {
-        Self::new_scoped_opt_static(DEFAULT_STACK_SIZE, f)
-    }
-
-    /// create a static scoped local generator with default stack size
-    ///
-    /// The closure must be `'static`, so the generator cannot borrow
-    /// non-`'static` data. The returned [`StaticLocalGenerator`] can be
-    /// forgotten safely and, with the `nightly` feature, implements `Forget`.
-    pub fn new_scoped_local_static<T, F>(f: F) -> StaticLocalGenerator<A, T>
-    where
-        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + 'static,
-        T: 'static,
-        A: 'static,
-    {
-        Self::new_scoped_opt_local_static(DEFAULT_STACK_SIZE, f)
-    }
-
-    /// create a static scoped generator with specified stack size
-    ///
-    /// `size` is the stack size in `usize` words (not bytes), matching
-    /// [`DEFAULT_STACK_SIZE`].
-    pub fn new_scoped_opt_static<T, F>(size: usize, f: F) -> StaticGenerator<A, T>
-    where
-        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + Send + 'static,
-        T: Send + 'static,
-        A: Send + 'static,
-    {
-        let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
-        gen.scoped_init(f);
-        StaticGenerator {
-            gen: Generator { gen },
-        }
-    }
-
-    /// create a static scoped local generator with specified stack size
-    ///
-    /// `size` is the stack size in `usize` words (not bytes), matching
-    /// [`DEFAULT_STACK_SIZE`].
-    pub fn new_scoped_opt_local_static<T, F>(size: usize, f: F) -> StaticLocalGenerator<A, T>
-    where
-        for<'scope> F: FnOnce(Scope<'scope, 'static, A, T>) -> T + 'static,
-        T: 'static,
-        A: 'static,
-    {
-        let mut gen = GeneratorImpl::<A, T>::new(Stack::new(size));
-        gen.scoped_init(f);
-        StaticGenerator {
-            gen: LocalGenerator { gen },
-        }
     }
 }
 

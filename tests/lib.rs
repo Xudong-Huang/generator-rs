@@ -1302,11 +1302,12 @@ fn test_tls_context_across_threads() {
 
 #[test]
 fn test_static_generator() {
-    let mut g = Gn::<()>::new_scoped_static(|mut s| {
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_scoped(|mut s| {
         s.yield_with(1u32);
         s.yield_with(2u32);
         3u32
-    });
+    })
+    .into();
     assert_eq!(g.next(), Some(1));
     assert_eq!(g.next(), Some(2));
     assert_eq!(g.next(), Some(3));
@@ -1321,43 +1322,64 @@ fn test_static_generator() {
     assert_eq!(g.next(), Some(5));
     assert!(g.is_done());
 
+    // sized scoped constructors convert the same way
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_scoped_opt(0x800, |mut s| {
+        s.yield_with(14u32);
+        15u32
+    })
+    .into();
+    assert_eq!(g.next(), Some(14));
+    assert_eq!(g.next(), Some(15));
+
     // Iterator
-    let g = Gn::<()>::new_scoped_static(|mut s| {
+    let g: StaticGenerator<(), u32> = Gn::<()>::new_scoped(|mut s| {
         s.yield_with(10u32);
         11u32
-    });
+    })
+    .into();
     assert_eq!(g.collect::<Vec<_>>(), vec![10, 11]);
 
     // a local static generator accepts non-Send closures
     let x = std::rc::Rc::new(std::cell::Cell::new(0));
     let x1 = x.clone();
-    let mut l = Gn::<()>::new_scoped_local_static(move |mut s| {
+    let mut l: StaticLocalGenerator<(), u32> = Gn::<()>::new_scoped_local(move |mut s| {
         x1.set(1);
         s.yield_with(6u32);
         x1.set(2);
         7u32
-    });
+    })
+    .into();
     assert_eq!(l.next(), Some(6));
     assert_eq!(x.get(), 1);
     assert_eq!(l.next(), Some(7));
     assert_eq!(x.get(), 2);
 
+    // sized local scoped constructor
+    let mut l: StaticLocalGenerator<(), u32> = Gn::<()>::new_scoped_opt_local(0x800, |mut s| {
+        s.yield_with(16u32);
+        17u32
+    })
+    .into();
+    assert_eq!(l.next(), Some(16));
+    assert_eq!(l.next(), Some(17));
+
     // a `'static` generator converts to and from `StaticGenerator`
-    let g: Generator<'static, (), u32> = Gn::<()>::new_scoped(|mut s| {
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_scoped(|mut s| {
         s.yield_with(8u32);
         9u32
-    });
-    let mut g: StaticGenerator<(), u32> = g.into();
+    })
+    .into();
     assert_eq!(g.next(), Some(8));
     assert_eq!(g.next(), Some(9));
     let g: Generator<'static, (), u32> = g.into();
     assert!(g.is_done());
 
     // leaking a StaticGenerator is safe
-    let g = Gn::<()>::new_scoped_static(|mut s| {
+    let g: StaticGenerator<(), u32> = Gn::<()>::new_scoped(|mut s| {
         s.yield_with(12u32);
         13u32
-    });
+    })
+    .into();
     let raw = g.into_raw();
     let mut g = unsafe { StaticGenerator::<(), u32>::from_raw(raw) };
     assert_eq!(g.next(), Some(12));

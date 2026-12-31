@@ -10,10 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `StaticGenerator` and `StaticLocalGenerator` wrap a `'static` generator, so
-  they can be created from `'static` closures and leaked safely. They are
-  constructed with `Gn::new_scoped_static`, `Gn::new_scoped_local_static`,
-  `Gn::new_scoped_opt_static` and `Gn::new_scoped_opt_local_static`, and
-  implement `Forget` with the `nightly` feature.
+  they can be created from `'static` closures and leaked safely. A `'static`
+  `Generator`/`LocalGenerator` (including scoped ones) converts into them with
+  `From`/`Into`, and they implement `Forget` with the `nightly` feature.
 - `Gn::new_coroutine` creates a coroutine: it marks the generator's context
   with a coroutine flag, binds the context slots, and returns a
   `StaticGenerator`. `is_coroutine()` checks the flag on the running context
