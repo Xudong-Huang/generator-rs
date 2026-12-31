@@ -106,16 +106,19 @@ pub(crate) fn print_overflow(context: &Context, stack: &Stack) {
 /// Build the command that resolves the given offsets to source files and
 /// lines, demangling Rust symbol names through `rustfilt`.
 ///
-/// On Unix the offsets are module-relative ELF addresses for `addr2line`. On
-/// Windows they are image virtual addresses (preferred image base plus the
-/// module-relative address): `llvm-symbolizer` reads PDB and DWARF addresses
-/// this way on MSVC, while the GNU toolchain's `addr2line` reads its DWARF
-/// image addresses the same way.
+/// On Unix and Windows MSVC the offsets are module-relative addresses:
+/// `addr2line` expects them for ELF, and `llvm-symbolizer --relative-address`
+/// expects them for relocated PDBs and DWARF images. Windows GNU `addr2line`
+/// instead expects the image virtual address (preferred image base plus the
+/// module-relative address).
 fn symbolize_command(file: &str, offsets: &[usize]) -> String {
     use std::fmt::Write as _;
 
     #[cfg(all(windows, target_env = "msvc"))]
-    let mut cmd = format!("llvm-symbolizer --obj={} --inlines", windows_quote(file));
+    let mut cmd = format!(
+        "llvm-symbolizer --obj={} --relative-address --inlines",
+        windows_quote(file)
+    );
     #[cfg(all(windows, not(target_env = "msvc")))]
     let mut cmd = format!("addr2line -e {} -f -i", windows_quote(file));
     #[cfg(not(windows))]
@@ -248,7 +251,6 @@ fn collect_frames(regs: FaultRegs, lo: usize, hi: usize) -> Vec<usize> {
 
     while frames.len() < MAX_FRAMES {
         let control_pc = ctx.Rip;
-        let prev_rip = ctx.Rip;
         let prev_rsp = ctx.Rsp;
 
         let mut image_base = 0u64;
@@ -287,7 +289,10 @@ fn collect_frames(regs: FaultRegs, lo: usize, hi: usize) -> Vec<usize> {
 
         // Stop at the end of the chain, when unwinding made no progress, or
         // when the restored stack pointer left the generator stack.
-        if ctx.Rip == 0 || ctx.Rip == prev_rip || ctx.Rsp <= prev_rsp {
+        // Recursive calls can return to the same PC at successively higher
+        // stack addresses, so only a non-increasing stack pointer means
+        // unwinding made no progress.
+        if ctx.Rip == 0 || ctx.Rsp <= prev_rsp {
             break;
         }
         if ctx.Rsp < lo as u64 || ctx.Rsp > hi as u64 {
@@ -456,10 +461,8 @@ fn classify_symbol(name: &str) -> Frame {
 /// Print one frame, resolving the containing module on Windows.
 ///
 /// Windows has no `dladdr`; the module base comes from `GetModuleHandleExW`
-/// and its path from `GetModuleFileNameW`. The printed offset is the image
-/// virtual address the symbolizer expects: the module's preferred image base
-/// plus the module-relative address (the runtime address minus the load
-/// base).
+/// and its path from `GetModuleFileNameW`. The printed offset is module-relative
+/// on MSVC or the image virtual address expected by GNU addr2line.
 #[cfg(windows)]
 fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
     // Return addresses point after the call instruction; step back one byte
@@ -483,8 +486,8 @@ fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
     }
 }
 
-/// Resolve `addr` to the containing module's file name and the image virtual
-/// address to pass to the symbolizer.
+/// Resolve `addr` to the containing module's file name and the offset the
+/// platform symbolizer expects.
 #[cfg(windows)]
 fn resolve_module(addr: usize) -> Option<(String, usize)> {
     use crate::stack::sys::windows_bindings::{
@@ -521,53 +524,64 @@ fn resolve_module(addr: usize) -> Option<(String, usize)> {
     };
     let file = String::from_utf16_lossy(&buf[..len]);
 
-    // SAFETY: `base` is the module's load base, so its DOS and NT headers are
-    // mapped and readable.
-    let preferred_base = unsafe { preferred_image_base(base) }.unwrap_or(base);
-    let offset = addr.wrapping_sub(base).wrapping_add(preferred_base);
+    let offset = addr.wrapping_sub(base);
+    // Windows updates the mapped PE header's ImageBase when it relocates the
+    // image, so GNU addr2line needs the preferred base read from the image on
+    // disk. MSVC `llvm-symbolizer` takes the module-relative offset directly.
+    #[cfg(all(windows, not(target_env = "msvc")))]
+    let offset = preferred_image_base(&file)
+        .map(|preferred| offset.wrapping_add(preferred))
+        .unwrap_or(offset);
     Some((file, offset))
 }
 
-/// Read the preferred image base from the PE headers at `base`.
+/// Read the preferred image base from the PE file at `path`.
 ///
-/// The image virtual address the symbolizer expects is the preferred image
-/// base plus the module-relative address, even when the loader relocated the
-/// module elsewhere.
-#[cfg(windows)]
-unsafe fn preferred_image_base(base: usize) -> Option<usize> {
-    const DOS_MAGIC: u16 = 0x5A4D;
-    const PE_MAGIC: u32 = 0x0000_4550;
-    const PE32_MAGIC: u16 = 0x010b;
-    const PE32_PLUS_MAGIC: u16 = 0x020b;
+/// The loader can overwrite ImageBase in the mapped headers, so the on-disk
+/// file is the authoritative source for the address GNU addr2line expects.
+#[cfg(all(windows, not(target_env = "msvc")))]
+fn preferred_image_base(path: &str) -> Option<usize> {
+    use std::io::{Read, Seek, SeekFrom};
 
-    // SAFETY: `base` is a mapped module base; the header offsets read here
-    // are within the module's headers.
-    unsafe {
-        let dos = base as *const u8;
-        if std::ptr::read_unaligned(dos.cast::<u16>()) != DOS_MAGIC {
-            return None;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut dos_header = [0u8; 64];
+    file.read_exact(&mut dos_header).ok()?;
+    if u16::from_le_bytes(dos_header[..2].try_into().ok()?) != 0x5a4d {
+        return None;
+    }
+    let e_lfanew = i32::from_le_bytes(dos_header[0x3c..0x40].try_into().ok()?);
+    if !(0..0x1000_0000).contains(&e_lfanew) {
+        return None;
+    }
+
+    let nt = u64::try_from(e_lfanew).ok()?;
+    file.seek(SeekFrom::Start(nt)).ok()?;
+    let mut signature = [0u8; 4];
+    file.read_exact(&mut signature).ok()?;
+    if u32::from_le_bytes(signature) != 0x0000_4550 {
+        return None;
+    }
+
+    // The optional header follows the 20-byte COFF file header after the
+    // 4-byte PE signature.
+    let optional = nt + 24;
+    file.seek(SeekFrom::Start(optional)).ok()?;
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic).ok()?;
+    match u16::from_le_bytes(magic) {
+        0x010b => {
+            file.seek(SeekFrom::Start(optional + 28)).ok()?;
+            let mut image_base = [0u8; 4];
+            file.read_exact(&mut image_base).ok()?;
+            Some(u32::from_le_bytes(image_base) as usize)
         }
-        let e_lfanew = std::ptr::read_unaligned(dos.add(0x3c).cast::<i32>());
-        if !(0..0x1000_0000).contains(&e_lfanew) {
-            return None;
+        0x020b => {
+            file.seek(SeekFrom::Start(optional + 24)).ok()?;
+            let mut image_base = [0u8; 8];
+            file.read_exact(&mut image_base).ok()?;
+            usize::try_from(u64::from_le_bytes(image_base)).ok()
         }
-        let nt = dos.add(e_lfanew as usize);
-        if std::ptr::read_unaligned(nt.cast::<u32>()) != PE_MAGIC {
-            return None;
-        }
-        // The optional header follows the 20-byte COFF file header.
-        let optional = nt.add(24);
-        match std::ptr::read_unaligned(optional.cast::<u16>()) {
-            PE32_MAGIC => {
-                let image_base = std::ptr::read_unaligned(optional.add(28).cast::<u32>());
-                Some(image_base as usize)
-            }
-            PE32_PLUS_MAGIC => {
-                let image_base = std::ptr::read_unaligned(optional.add(24).cast::<u64>());
-                Some(image_base as usize)
-            }
-            _ => None,
-        }
+        _ => None,
     }
 }
 
@@ -720,13 +734,17 @@ mod tests {
     #[test]
     fn windows_x64_walks_leaf_frames_and_stops_at_zero() {
         // `PC` is not inside a loaded module, so it is treated as a leaf
-        // function whose return address sits at `[rsp]`.
-        let stack: [usize; 16] = std::array::from_fn(|i| if i == 0 { 0x1234 } else { 0 });
+        // function whose return address sits at `[rsp]`. Repeated return
+        // addresses represent recursion at different stack depths.
+        let stack: [usize; 16] = std::array::from_fn(|i| match i {
+            0 | 1 => 0x1234,
+            _ => 0,
+        });
         let word = std::mem::size_of::<usize>();
         let lo = stack.as_ptr() as usize;
         let hi = (lo + stack.len() * word) & !(16 - 1);
         let regs = fault_regs(PC, lo, 0);
-        assert_eq!(collect_frames(regs, lo, hi), vec![PC, 0x1234]);
+        assert_eq!(collect_frames(regs, lo, hi), vec![PC, 0x1234, 0x1234]);
     }
 
     #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -761,11 +779,11 @@ mod tests {
         {
             assert_eq!(
                 symbolize_command(r"C:\bin\app.exe", &[0x400016a7, 0x10]),
-                "llvm-symbolizer --obj=\"C:\\bin\\app.exe\" --inlines 0x400016a7 0x10 | rustfilt"
+                "llvm-symbolizer --obj=\"C:\\bin\\app.exe\" --relative-address --inlines 0x400016a7 0x10 | rustfilt"
             );
             assert_eq!(
                 symbolize_command(r"C:\my bin\app.exe", &[0x1]),
-                "llvm-symbolizer --obj=\"C:\\my bin\\app.exe\" --inlines 0x1 | rustfilt"
+                "llvm-symbolizer --obj=\"C:\\my bin\\app.exe\" --relative-address --inlines 0x1 | rustfilt"
             );
         }
         #[cfg(all(windows, not(target_env = "msvc")))]
