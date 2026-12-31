@@ -690,8 +690,9 @@ fn test_co_set_para_outside_coroutine() {
 #[test]
 #[should_panic(expected = "co_get_yield called outside a coroutine context")]
 fn test_co_helpers_reject_plain_generator() {
-    // a normal generator is not a coroutine context
-    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_opt(0x800, || {
+    // a normal generator is not a coroutine context; use the panic test stack
+    // size so formatting the panic does not overflow a minimal generator stack
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_opt(PANIC_TEST_STACK_SIZE, || {
         let _ = co_get_yield::<u32>();
         1u32
     })
