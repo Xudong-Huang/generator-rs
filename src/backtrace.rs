@@ -3,11 +3,18 @@
 //! The overflow handler runs on the faulting thread (on an alternate signal
 //! stack on Unix, or on the overflowed stack on Windows) and must not
 //! allocate, so it only records the faulting instruction pointer, stack
-//! pointer and frame pointer in the generator's [`Context`]. The backtrace is
-//! walked and printed later, back on the parent stack, by [`print_overflow`]:
-//! the generator frames are still intact there because an overflow abandons
-//! them without unwinding, and the stack mapping stays alive until the
-//! generator is dropped or re-initialized.
+//! pointer, frame pointer and (on Windows x86_64) the nonvolatile registers
+//! in the generator's [`Context`]. The backtrace is walked and printed later,
+//! back on the parent stack, by [`print_overflow`]: the generator frames are
+//! still intact there because an overflow abandons them without unwinding,
+//! and the stack mapping stays alive until the generator is dropped or
+//! re-initialized.
+//!
+//! Frames are walked with the frame pointer chain where the ABI provides one,
+//! and with `RtlVirtualUnwind` on Windows x86_64, which uses unwind tables.
+//! The printed frames include a concrete symbolizer command (with
+//! `rustfilt` for demangling) for each module so the addresses can be mapped
+//! back to source files.
 
 use crate::rt::{Context, FaultRegs};
 use crate::stack::Stack;
@@ -19,7 +26,7 @@ const MAX_FRAMES: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(all(unix, not(target_os = "aix"))),
-    allow(dead_code, reason = "symbol resolution is only available on Unix")
+    allow(dead_code, reason = "symbol names are only resolved on Unix")
 )]
 enum Frame {
     /// The address was printed with a symbol name.
@@ -55,8 +62,9 @@ pub(crate) fn print_overflow(context: &Context, stack: &Stack) {
     eprintln!("stack backtrace:");
     let mut named = false;
     let mut mangled = false;
-    // Module-relative offsets of the frames, grouped by module file, so the
-    // exact `addr2line` command can be printed for each module.
+    // Offsets of the frames in the form each platform's symbolizer expects,
+    // grouped by module file, so the exact symbolizer command can be printed
+    // for each module.
     let mut modules: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, &addr) in frames.iter().enumerate() {
         let (frame, module) = print_frame(index, addr);
@@ -80,7 +88,7 @@ pub(crate) fn print_overflow(context: &Context, stack: &Stack) {
     if !modules.is_empty() {
         eprintln!("note: locate source files with:");
         for (file, offsets) in &modules {
-            eprintln!("  {}", addr2line_command(file, offsets));
+            eprintln!("  {}", symbolize_command(file, offsets));
         }
     }
 
@@ -95,13 +103,24 @@ pub(crate) fn print_overflow(context: &Context, stack: &Stack) {
     }
 }
 
-/// Build the `addr2line` command that resolves the given module-relative
-/// offsets to source files and lines, demangling Rust symbol names through
-/// `rustfilt`.
-fn addr2line_command(file: &str, offsets: &[usize]) -> String {
+/// Build the command that resolves the given offsets to source files and
+/// lines, demangling Rust symbol names through `rustfilt`.
+///
+/// On Unix the offsets are module-relative ELF addresses for `addr2line`. On
+/// Windows they are image virtual addresses (preferred image base plus the
+/// module-relative address): `llvm-symbolizer` reads PDB and DWARF addresses
+/// this way on MSVC, while the GNU toolchain's `addr2line` reads its DWARF
+/// image addresses the same way.
+fn symbolize_command(file: &str, offsets: &[usize]) -> String {
     use std::fmt::Write as _;
 
+    #[cfg(all(windows, target_env = "msvc"))]
+    let mut cmd = format!("llvm-symbolizer --obj={} --inlines", windows_quote(file));
+    #[cfg(all(windows, not(target_env = "msvc")))]
+    let mut cmd = format!("addr2line -e {} -f -i", windows_quote(file));
+    #[cfg(not(windows))]
     let mut cmd = format!("addr2line -e {} -f -i", shell_quote(file));
+
     for &offset in offsets {
         // Writing to a String cannot fail.
         let _ = write!(cmd, " 0x{offset:x}");
@@ -110,8 +129,25 @@ fn addr2line_command(file: &str, offsets: &[usize]) -> String {
     cmd
 }
 
+/// Quote `arg` for cmd.exe, PowerShell and POSIX shells on Windows.
+#[cfg(windows)]
+fn windows_quote(arg: &str) -> String {
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+    for ch in arg.chars() {
+        if ch == '"' {
+            quoted.push_str("\\\"");
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// Quote `arg` for a POSIX shell when it contains characters that would be
 /// interpreted by the shell.
+#[cfg(not(windows))]
 fn shell_quote(arg: &str) -> String {
     let safe = !arg.is_empty()
         && arg.bytes().all(|b| {
@@ -141,6 +177,7 @@ fn shell_quote(arg: &str) -> String {
 /// page sits below `lo`. A frame pointer that is missing, outside the stack,
 /// or does not form a chain of increasing addresses ends the walk, so the
 /// worst a stale register can do is produce a short or bogus chain.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 fn collect_frames(regs: FaultRegs, lo: usize, hi: usize) -> Vec<usize> {
     let mut frames = Vec::new();
     if regs.pc != 0 {
@@ -170,6 +207,109 @@ fn collect_frames(regs: FaultRegs, lo: usize, hi: usize) -> Vec<usize> {
         fp = prev_fp;
     }
     frames
+}
+
+/// Collect the faulting instruction pointer followed by the return addresses
+/// of its callers using the Win64 unwind tables.
+///
+/// The faulting registers are loaded into a `CONTEXT` and `RtlVirtualUnwind`
+/// walks the abandoned frames. A missing function entry denotes a leaf
+/// function, whose return address is at `[rsp]`. The walk stops when the
+/// return address is zero, unwinding makes no progress, or the restored stack
+/// pointer leaves the generator stack.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn collect_frames(regs: FaultRegs, lo: usize, hi: usize) -> Vec<usize> {
+    use crate::stack::sys::windows_bindings::{RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT};
+
+    // CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT
+    const CONTEXT_FLAGS: u32 = 0x0010_0000 | 0x1 | 0x2 | 0x8;
+    const UNW_FLAG_NHANDLER: u32 = 0;
+
+    let mut frames = Vec::new();
+    if regs.pc == 0 {
+        return frames;
+    }
+    frames.push(regs.pc);
+
+    let mut ctx = CONTEXT {
+        ContextFlags: CONTEXT_FLAGS,
+        Rip: regs.pc as u64,
+        Rsp: regs.sp as u64,
+        Rbp: regs.fp as u64,
+        Rbx: regs.nonvolatile.rbx as u64,
+        Rsi: regs.nonvolatile.rsi as u64,
+        Rdi: regs.nonvolatile.rdi as u64,
+        R12: regs.nonvolatile.r12 as u64,
+        R13: regs.nonvolatile.r13 as u64,
+        R14: regs.nonvolatile.r14 as u64,
+        R15: regs.nonvolatile.r15 as u64,
+        ..CONTEXT::default()
+    };
+
+    while frames.len() < MAX_FRAMES {
+        let control_pc = ctx.Rip;
+        let prev_rip = ctx.Rip;
+        let prev_rsp = ctx.Rsp;
+
+        let mut image_base = 0u64;
+        // SAFETY: `RtlLookupFunctionEntry` only reads the loaded module's
+        // unwind tables for `control_pc`.
+        let entry =
+            unsafe { RtlLookupFunctionEntry(control_pc, &mut image_base, std::ptr::null_mut()) };
+        if entry.is_null() {
+            // Leaf function: the return address is at the top of the stack.
+            let Some(ret) = read_leaf_return(ctx.Rsp as usize, lo, hi) else {
+                break;
+            };
+            ctx.Rip = ret as u64;
+            ctx.Rsp = ctx.Rsp.wrapping_add(std::mem::size_of::<usize>() as u64);
+        } else {
+            let mut handler_data: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut establisher_frame = 0u64;
+            // SAFETY: `entry` came from `RtlLookupFunctionEntry` for
+            // `control_pc` with its `image_base`, and `ctx` is a full CONTEXT
+            // initialized from the faulting registers. The abandoned stack
+            // frames remain mapped and readable until the generator is
+            // dropped or re-initialized.
+            unsafe {
+                RtlVirtualUnwind(
+                    UNW_FLAG_NHANDLER,
+                    image_base,
+                    control_pc,
+                    entry,
+                    &mut ctx,
+                    &mut handler_data,
+                    &mut establisher_frame,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+
+        // Stop at the end of the chain, when unwinding made no progress, or
+        // when the restored stack pointer left the generator stack.
+        if ctx.Rip == 0 || ctx.Rip == prev_rip || ctx.Rsp <= prev_rsp {
+            break;
+        }
+        if ctx.Rsp < lo as u64 || ctx.Rsp > hi as u64 {
+            break;
+        }
+        frames.push(ctx.Rip as usize);
+    }
+    frames
+}
+
+/// Read the return address of a leaf function from `[rsp]`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn read_leaf_return(sp: usize, lo: usize, hi: usize) -> Option<usize> {
+    let word = std::mem::size_of::<usize>();
+    let end = sp.checked_add(word)?;
+    if sp < lo || !sp.is_multiple_of(word) || end > hi {
+        return None;
+    }
+    // SAFETY: `lo..hi` is the generator stack mapping, which is readable (the
+    // guard page below `lo` was cleared when the overflow was delivered), and
+    // the bounds check above keeps the read inside it.
+    Some(unsafe { *(sp as *const usize) })
 }
 
 /// Read one frame record as `(previous frame pointer, return address)`.
@@ -229,20 +369,17 @@ fn read_frame(fp: usize, lo: usize, hi: usize) -> Option<(usize, usize)> {
     Some((prev_fp, ret))
 }
 
-/// Frame walking is not implemented for this target (Windows x86_64, or an
-/// architecture whose frame layout is not handled); only the faulting
-/// instruction pointer is printed.
-#[cfg(any(
-    all(windows, target_arch = "x86_64"),
-    not(any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "arm",
-        target_arch = "riscv64",
-        target_arch = "loongarch64"
-    ))
-))]
+/// Frame walking is not implemented for this target (an architecture whose
+/// frame layout is not handled); only the faulting instruction pointer is
+/// printed.
+#[cfg(not(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm",
+    target_arch = "riscv64",
+    target_arch = "loongarch64"
+)))]
 fn read_frame(_fp: usize, _lo: usize, _hi: usize) -> Option<(usize, usize)> {
     None
 }
@@ -316,8 +453,126 @@ fn classify_symbol(name: &str) -> Frame {
     }
 }
 
+/// Print one frame, resolving the containing module on Windows.
+///
+/// Windows has no `dladdr`; the module base comes from `GetModuleHandleExW`
+/// and its path from `GetModuleFileNameW`. The printed offset is the image
+/// virtual address the symbolizer expects: the module's preferred image base
+/// plus the module-relative address (the runtime address minus the load
+/// base).
+#[cfg(windows)]
+fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
+    // Return addresses point after the call instruction; step back one byte
+    // so the lookup stays inside the calling function. The faulting
+    // instruction pointer is used as is.
+    let lookup = if index == 0 {
+        addr
+    } else {
+        addr.saturating_sub(1)
+    };
+
+    match resolve_module(lookup) {
+        Some((file, offset)) => {
+            eprintln!("{index:4}: 0x{addr:016x} ({file}+0x{offset:x})");
+            (Frame::Unnamed, Some((file, offset)))
+        }
+        None => {
+            eprintln!("{index:4}: 0x{addr:016x}");
+            (Frame::Unnamed, None)
+        }
+    }
+}
+
+/// Resolve `addr` to the containing module's file name and the image virtual
+/// address to pass to the symbolizer.
+#[cfg(windows)]
+fn resolve_module(addr: usize) -> Option<(String, usize)> {
+    use crate::stack::sys::windows_bindings::{
+        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+
+    let flags = (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) as u32;
+    let mut module = std::ptr::null_mut();
+    // SAFETY: `addr` is an address in the abandoned generator frames; the
+    // lookup only reads the loader's module table.
+    let found = unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut module) };
+    if found == 0 || module.is_null() {
+        return None;
+    }
+    let base = module as usize;
+
+    let mut buf = vec![0u16; 260];
+    let len = loop {
+        // SAFETY: `module` is a live module handle and `buf` is writable for
+        // `buf.len()` UTF-16 code units.
+        let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) };
+        if len == 0 {
+            return None;
+        }
+        if (len as usize) < buf.len() {
+            break len as usize;
+        }
+        if buf.len() >= 32 * 1024 {
+            return None;
+        }
+        buf.resize(buf.len() * 2, 0);
+    };
+    let file = String::from_utf16_lossy(&buf[..len]);
+
+    // SAFETY: `base` is the module's load base, so its DOS and NT headers are
+    // mapped and readable.
+    let preferred_base = unsafe { preferred_image_base(base) }.unwrap_or(base);
+    let offset = addr.wrapping_sub(base).wrapping_add(preferred_base);
+    Some((file, offset))
+}
+
+/// Read the preferred image base from the PE headers at `base`.
+///
+/// The image virtual address the symbolizer expects is the preferred image
+/// base plus the module-relative address, even when the loader relocated the
+/// module elsewhere.
+#[cfg(windows)]
+unsafe fn preferred_image_base(base: usize) -> Option<usize> {
+    const DOS_MAGIC: u16 = 0x5A4D;
+    const PE_MAGIC: u32 = 0x0000_4550;
+    const PE32_MAGIC: u16 = 0x010b;
+    const PE32_PLUS_MAGIC: u16 = 0x020b;
+
+    // SAFETY: `base` is a mapped module base; the header offsets read here
+    // are within the module's headers.
+    unsafe {
+        let dos = base as *const u8;
+        if std::ptr::read_unaligned(dos.cast::<u16>()) != DOS_MAGIC {
+            return None;
+        }
+        let e_lfanew = std::ptr::read_unaligned(dos.add(0x3c).cast::<i32>());
+        if !(0..0x1000_0000).contains(&e_lfanew) {
+            return None;
+        }
+        let nt = dos.add(e_lfanew as usize);
+        if std::ptr::read_unaligned(nt.cast::<u32>()) != PE_MAGIC {
+            return None;
+        }
+        // The optional header follows the 20-byte COFF file header.
+        let optional = nt.add(24);
+        match std::ptr::read_unaligned(optional.cast::<u16>()) {
+            PE32_MAGIC => {
+                let image_base = std::ptr::read_unaligned(optional.add(28).cast::<u32>());
+                Some(image_base as usize)
+            }
+            PE32_PLUS_MAGIC => {
+                let image_base = std::ptr::read_unaligned(optional.add(24).cast::<u64>());
+                Some(image_base as usize)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Print one frame as a raw address: symbol resolution is not available.
-#[cfg(not(all(unix, not(target_os = "aix"))))]
+#[cfg(not(any(all(unix, not(target_os = "aix")), windows)))]
 fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
     eprintln!("{index:4}: 0x{addr:016x}");
     (Frame::Unnamed, None)
@@ -326,9 +581,8 @@ fn print_frame(index: usize, addr: usize) -> (Frame, Option<(String, usize)>) {
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn print_no_call_stack_hint() {
     eprintln!(
-        "note: call stack unavailable on Windows x64 (it unwinds with unwind \
-         tables, not a frame pointer chain); run the program under a debugger \
-         to see the callers of the address above"
+        "note: call stack unavailable (could not unwind past the faulting \
+         frame); run the program under a debugger to see its callers"
     );
 }
 
@@ -377,6 +631,23 @@ mod tests {
         0x1000 + i * 2
     }
 
+    /// Build faulting registers, leaving platform-specific fields at zero.
+    fn fault_regs(pc: usize, sp: usize, fp: usize) -> FaultRegs {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            FaultRegs {
+                pc,
+                sp,
+                fp,
+                nonvolatile: Default::default(),
+            }
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            FaultRegs { pc, sp, fp }
+        }
+    }
+
     /// Build a synthetic stack of `depth` frames using the frame record
     /// layout of this target. Returns the backing storage (kept alive by the
     /// caller), the stack bounds and the faulting registers.
@@ -400,11 +671,7 @@ mod tests {
             stack[i * 2] = prev;
             stack[i * 2 + 1] = fake_ret(i);
         }
-        let regs = FaultRegs {
-            pc: PC,
-            sp: lo,
-            fp: lo,
-        };
+        let regs = fault_regs(PC, lo, lo);
         (stack, lo, hi, regs)
     }
 
@@ -427,11 +694,7 @@ mod tests {
             stack[i * 2] = prev;
             stack[i * 2 + 1] = fake_ret(i);
         }
-        let regs = FaultRegs {
-            pc: PC,
-            sp: lo,
-            fp: lo + 2 * word,
-        };
+        let regs = fault_regs(PC, lo, lo + 2 * word);
         (stack, lo, hi, regs)
     }
 
@@ -455,65 +718,77 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
-    fn windows_x64_reports_only_the_faulting_address() {
-        let stack = vec![0usize; 16];
+    fn windows_x64_walks_leaf_frames_and_stops_at_zero() {
+        // `PC` is not inside a loaded module, so it is treated as a leaf
+        // function whose return address sits at `[rsp]`.
+        let stack: [usize; 16] = std::array::from_fn(|i| if i == 0 { 0x1234 } else { 0 });
         let word = std::mem::size_of::<usize>();
         let lo = stack.as_ptr() as usize;
         let hi = (lo + stack.len() * word) & !(16 - 1);
-        // Even a stack pointer that looks like a frame record is not walked:
-        // the x64 ABI has no frame pointer chain.
-        let regs = FaultRegs {
-            pc: PC,
-            sp: lo,
-            fp: lo,
-        };
-        assert_eq!(collect_frames(regs, lo, hi), vec![PC]);
+        let regs = fault_regs(PC, lo, 0);
+        assert_eq!(collect_frames(regs, lo, hi), vec![PC, 0x1234]);
     }
 
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     #[test]
     fn stops_without_a_frame_pointer() {
-        let regs = FaultRegs {
-            pc: PC,
-            sp: 0x2000,
-            fp: 0,
-        };
+        let regs = fault_regs(PC, 0x2000, 0);
         assert_eq!(collect_frames(regs, 0x1000, 0x4000), vec![PC]);
     }
 
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     #[test]
     fn rejects_frame_pointer_below_stack_pointer() {
-        let regs = FaultRegs {
-            pc: PC,
-            sp: 0x2000,
-            fp: 0x1000,
-        };
+        let regs = fault_regs(PC, 0x2000, 0x1000);
         assert_eq!(collect_frames(regs, 0x1000, 0x4000), vec![PC]);
     }
 
     #[test]
-    fn builds_addr2line_command() {
-        assert_eq!(
-            addr2line_command("/tmp/bin", &[0x416a7, 0x10]),
-            "addr2line -e /tmp/bin -f -i 0x416a7 0x10 | rustfilt"
-        );
-        assert_eq!(
-            addr2line_command("/tmp/my bin", &[0x1]),
-            "addr2line -e '/tmp/my bin' -f -i 0x1 | rustfilt"
-        );
-        assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
+    fn builds_symbolize_command() {
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                symbolize_command("/tmp/bin", &[0x416a7, 0x10]),
+                "addr2line -e /tmp/bin -f -i 0x416a7 0x10 | rustfilt"
+            );
+            assert_eq!(
+                symbolize_command("/tmp/my bin", &[0x1]),
+                "addr2line -e '/tmp/my bin' -f -i 0x1 | rustfilt"
+            );
+            assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
+        }
+        #[cfg(all(windows, target_env = "msvc"))]
+        {
+            assert_eq!(
+                symbolize_command(r"C:\bin\app.exe", &[0x400016a7, 0x10]),
+                "llvm-symbolizer --obj=\"C:\\bin\\app.exe\" --inlines 0x400016a7 0x10 | rustfilt"
+            );
+            assert_eq!(
+                symbolize_command(r"C:\my bin\app.exe", &[0x1]),
+                "llvm-symbolizer --obj=\"C:\\my bin\\app.exe\" --inlines 0x1 | rustfilt"
+            );
+        }
+        #[cfg(all(windows, not(target_env = "msvc")))]
+        {
+            assert_eq!(
+                symbolize_command(r"C:\bin\app.exe", &[0x400016a7, 0x10]),
+                "addr2line -e \"C:\\bin\\app.exe\" -f -i 0x400016a7 0x10 | rustfilt"
+            );
+            assert_eq!(
+                symbolize_command(r"C:\my bin\app.exe", &[0x1]),
+                "addr2line -e \"C:\\my bin\\app.exe\" -f -i 0x1 | rustfilt"
+            );
+        }
     }
 
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     #[test]
     fn stops_on_out_of_range_frame_pointer() {
         let stack = [0usize; 16];
         let word = std::mem::size_of::<usize>();
         let lo = stack.as_ptr() as usize;
         let hi = (lo + 8 * word) & !(16 - 1);
-        let regs = FaultRegs {
-            pc: PC,
-            sp: lo,
-            fp: hi + word,
-        };
+        let regs = fault_regs(PC, lo, hi + word);
         assert_eq!(collect_frames(regs, lo, hi), vec![PC]);
     }
 }

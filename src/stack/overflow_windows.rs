@@ -10,6 +10,8 @@ use super::windows_bindings::{
     AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_POINTERS, EXCEPTION_STACK_OVERFLOW, STD_ERROR_HANDLE,
 };
+#[cfg(target_arch = "x86_64")]
+use crate::rt::NonvolatileRegs;
 use crate::rt::{guard, Context, ContextStack, FaultRegs};
 
 use std::sync::Once;
@@ -33,6 +35,15 @@ fn fault_regs(context: &CONTEXT) -> FaultRegs {
             pc: context.Rip as usize,
             sp: context.Rsp as usize,
             fp: context.Rbp as usize,
+            nonvolatile: NonvolatileRegs {
+                rbx: context.Rbx as usize,
+                rsi: context.Rsi as usize,
+                rdi: context.Rdi as usize,
+                r12: context.R12 as usize,
+                r13: context.R13 as usize,
+                r14: context.R14 as usize,
+                r15: context.R15 as usize,
+            },
         },
         target_arch = "x86" => FaultRegs {
             pc: context.Eip as usize,

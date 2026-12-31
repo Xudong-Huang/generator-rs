@@ -126,6 +126,24 @@ fn unbound_slot(msg: &str) -> ! {
     panic!("{msg}: no slot bound to this context");
 }
 
+/// Nonvolatile general-purpose registers recorded at the fault on Windows
+/// x86_64.
+///
+/// Windows x64 has no frame pointer chain to walk; the abandoned frames are
+/// unwound with `RtlVirtualUnwind`, which needs the nonvolatile registers the
+/// unwind codes may restore or use as a frame register.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct NonvolatileRegs {
+    pub rbx: usize,
+    pub rsi: usize,
+    pub rdi: usize,
+    pub r12: usize,
+    pub r13: usize,
+    pub r14: usize,
+    pub r15: usize,
+}
+
 /// Registers recorded by the stack overflow handler at the faulting
 /// instruction.
 ///
@@ -142,6 +160,9 @@ pub struct FaultRegs {
     pub sp: usize,
     /// Frame pointer at the fault (0 when not available).
     pub fp: usize,
+    /// Nonvolatile registers for `RtlVirtualUnwind` (Windows x86_64 only).
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub nonvolatile: NonvolatileRegs,
 }
 
 /// generator context

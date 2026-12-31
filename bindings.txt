@@ -5,6 +5,10 @@
     AddVectoredExceptionHandler
     EXCEPTION_ACCESS_VIOLATION
     EXCEPTION_STACK_OVERFLOW
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
+    GetModuleFileNameW
+    GetModuleHandleExW
     GetStdHandle
     GetSystemInfo
     MEM_COMMIT
@@ -13,6 +17,8 @@
     PAGE_GUARD
     PAGE_READONLY
     PAGE_READWRITE
+    RtlLookupFunctionEntry
+    RtlVirtualUnwind
     STD_ERROR_HANDLE
     VirtualAlloc
     VirtualFree

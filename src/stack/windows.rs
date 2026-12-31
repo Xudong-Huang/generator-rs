@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
     dead_code,
     clippy::all
 )]
-mod windows_bindings;
+pub(crate) mod windows_bindings;
 
 use windows_bindings::{
     GetSystemInfo, VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
