@@ -419,7 +419,9 @@ pub fn is_coroutine() -> bool {
 }
 
 /// get the current context local data
-/// only coroutine support local data
+///
+/// Only coroutines support local data; this returns null outside a coroutine
+/// context.
 #[inline]
 pub fn get_local_data() -> *mut u8 {
     let env = ContextStack::current();

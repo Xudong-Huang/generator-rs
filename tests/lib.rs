@@ -629,7 +629,7 @@ fn test_local_data() {
         assert_eq!(get_local_data(), expected);
         1u32
     });
-    g.set_local_data(local);
+    unsafe { g.set_local_data(local) };
     assert_eq!(g.get_local_data(), local);
     assert_eq!(g.next(), Some(1));
 }
@@ -1288,7 +1288,7 @@ fn test_tls_context_across_threads() {
             assert_eq!(get_local_data(), local_addr as *mut u8);
             3u32
         });
-        g.set_local_data(local_addr as *mut u8);
+        unsafe { g.set_local_data(local_addr as *mut u8) };
         assert_eq!(g.next(), Some(1));
 
         let handle = std::thread::spawn(move || {
@@ -1430,18 +1430,30 @@ fn test_static_coroutine_generator() {
 }
 
 #[test]
-fn test_local_data_does_not_mark_coroutine() {
-    // local data alone no longer marks a generator as a coroutine; only the
-    // dedicated coroutine constructor does
+fn test_local_data_is_coroutine_only() {
+    // local data is only available in a coroutine context
     let mut g: StaticGenerator<(), u32> = Gn::<()>::new_opt(0x800, || {
         assert!(!is_coroutine());
         assert_eq!(get_local_data(), std::ptr::null_mut());
         1u32
     })
     .into();
-    g.set_local_data(std::ptr::dangling_mut::<u8>());
     assert_eq!(g.resume(), Some(1));
     assert!(g.is_done());
+}
+
+#[test]
+#[should_panic(expected = "set_local_data can only be used on a coroutine generator")]
+fn test_set_local_data_requires_coroutine() {
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_opt(0x800, || 1u32).into();
+    unsafe { g.set_local_data(std::ptr::dangling_mut::<u8>()) };
+}
+
+#[test]
+#[should_panic(expected = "get_local_data can only be used on a coroutine generator")]
+fn test_get_local_data_requires_coroutine() {
+    let g: StaticGenerator<(), u32> = Gn::<()>::new_opt(0x800, || 1u32).into();
+    let _ = g.get_local_data();
 }
 
 #[test]

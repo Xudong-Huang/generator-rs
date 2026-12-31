@@ -202,6 +202,9 @@ impl<'a, A, T> LocalGenerator<'a, A, T> {
 /// `StaticGenerator` with `From`/`Into` (for example
 /// `Gn::new_opt(size, f).into()` or `Gn::new_scoped(f).into()`), which is how
 /// non-coroutine static generators are created.
+///
+/// A coroutine is a `StaticGenerator` created with [`Gn::new_coroutine`]; the
+/// `may` crate uses this type for its coroutines.
 #[cfg_attr(
     feature = "nightly",
     doc = r#"
@@ -284,6 +287,52 @@ impl<A: 'static, T: 'static, const LOCAL: bool> StaticGenerator<A, T, LOCAL> {
         Self {
             gen: GeneratorObj::from_raw(raw),
         }
+    }
+
+    /// set the generator local data
+    ///
+    /// Only coroutine generators created with [`Gn::new_coroutine`] support
+    /// local data; a `StaticGenerator` converted from a normal `'static`
+    /// generator does not. Local data is visible to
+    /// [`get_local_data`](crate::get_local_data) inside a coroutine context and
+    /// through [`Self::get_local_data`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the generator is not a coroutine.
+    ///
+    /// # Safety
+    ///
+    /// The generator does not own or free `data`. The caller must ensure that
+    /// `data` remains valid for as long as it may be observed through
+    /// [`get_local_data`](crate::get_local_data) or
+    /// [`Self::get_local_data`], including while the generator is suspended or
+    /// moved to another thread, and that any owned data behind it is reclaimed
+    /// exactly once.
+    #[inline]
+    pub unsafe fn set_local_data(&mut self, data: *mut u8) {
+        assert!(
+            self.gen.gen.context.is_coroutine,
+            "set_local_data can only be used on a coroutine generator"
+        );
+        self.gen.gen.set_local_data(data);
+    }
+
+    /// get the generator local data
+    ///
+    /// Only coroutine generators created with [`Gn::new_coroutine`] have local
+    /// data.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the generator is not a coroutine.
+    #[inline]
+    pub fn get_local_data(&self) -> *mut u8 {
+        assert!(
+            self.gen.gen.context.is_coroutine,
+            "get_local_data can only be used on a coroutine generator"
+        );
+        self.gen.gen.get_local_data()
     }
 }
 
@@ -404,22 +453,6 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
     #[inline]
     pub fn set_para(&mut self, para: A) {
         self.gen.set_para(para);
-    }
-
-    /// set the generator local data
-    ///
-    /// Local data is only visible to [`get_local_data`](crate::get_local_data)
-    /// inside a coroutine context; setting it does not mark the generator as a
-    /// coroutine (use [`Gn::new_coroutine`] for that).
-    #[inline]
-    pub fn set_local_data(&mut self, data: *mut u8) {
-        self.gen.set_local_data(data);
-    }
-
-    /// get the generator local data
-    #[inline]
-    pub fn get_local_data(&self) -> *mut u8 {
-        self.gen.get_local_data()
     }
 
     /// get the generator panic data
@@ -619,8 +652,9 @@ impl<A: Any> Gn<A> {
     /// `size` is the stack size in `usize` words (not bytes), matching
     /// [`DEFAULT_STACK_SIZE`].
     ///
-    /// The returned [`StaticGenerator`] can be forgotten safely and, with the
-    /// `nightly` feature, implements `Forget`.
+    /// The returned [`StaticGenerator`] is a coroutine (the type the `may`
+    /// crate uses for its coroutines); it can be forgotten safely and, with
+    /// the `nightly` feature, implements `Forget`.
     pub fn new_coroutine<T: Any, F>(size: usize, f: F) -> StaticGenerator<A, T>
     where
         F: FnOnce() -> T + Send + 'static,

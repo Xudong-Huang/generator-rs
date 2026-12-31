@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `set_local_data` and `get_local_data` moved from `GeneratorObj` to
+  `StaticGenerator` (the type coroutines are created as). `set_local_data` is
+  `unsafe` and both are coroutine-only: the generator does not own the pointer,
+  so the caller must keep it valid while it can be observed through
+  `get_local_data` (and reclaim owned data exactly once). Both methods panic on
+  a non-coroutine generator; the free `get_local_data` function still returns
+  null outside a coroutine context.
 - `co_yield_with`, `co_get_yield` and `co_set_para` now panic when called
   outside a coroutine context instead of returning `None` or doing nothing, and
   their documentation states the panic.
