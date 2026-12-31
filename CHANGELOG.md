@@ -17,12 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Gn::new_opt_static` is the static counterpart of `Gn::new_opt` for the
   non-scoped coroutine API: it binds the context slots used by
   `co_yield_with`/`co_get_yield`/`co_set_para` and returns a `StaticGenerator`.
-- `Gn::new_coroutine` and `Gn::new_coroutine_opt` create a coroutine: they
-  mark the generator's context with a coroutine flag, bind the context slots,
-  and return a `StaticGenerator`. `is_coroutine()` checks the flag on the
-  running context and returns immediately; a normal generator nested in a
-  coroutine falls back to walking the context stack. A non-null `local_data` no
-  longer marks a generator as a coroutine.
+- `Gn::new_coroutine` creates a coroutine: it marks the generator's context
+  with a coroutine flag, binds the context slots, and returns a
+  `StaticGenerator`. `is_coroutine()` checks the flag on the running context
+  and returns immediately; a normal generator nested in a coroutine falls back
+  to walking the context stack. A non-null `local_data` no longer marks a
+  generator as a coroutine.
 
 ### Changed
 

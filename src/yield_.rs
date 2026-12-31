@@ -130,7 +130,7 @@ pub fn yield_from<A: Any, T: Any>(mut g: Generator<A, T>) -> Option<A> {
 ///
 /// Unlike generators, coroutines can yield indefinitely and their parent may
 /// send values back. The current context must be a coroutine created with
-/// `Gn::new_coroutine` or `Gn::new_coroutine_opt`.
+/// `Gn::new_coroutine`.
 ///
 /// # Panics
 ///

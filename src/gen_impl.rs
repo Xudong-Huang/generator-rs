@@ -405,8 +405,7 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
     ///
     /// Local data is only visible to [`get_local_data`](crate::get_local_data)
     /// inside a coroutine context; setting it does not mark the generator as a
-    /// coroutine (use [`Gn::new_coroutine`] /
-    /// [`Gn::new_coroutine_opt`] for that).
+    /// coroutine (use [`Gn::new_coroutine`] for that).
     #[inline]
     pub fn set_local_data(&mut self, data: *mut u8) {
         self.gen.set_local_data(data);
@@ -421,9 +420,8 @@ impl<'a, A, T, const LOCAL: bool> GeneratorObj<'a, A, T, LOCAL> {
     /// get the generator panic data
     ///
     /// This only returns something for a coroutine-style generator (one created
-    /// with [`Gn::new_coroutine`] / [`Gn::new_coroutine_opt`]): a normal
-    /// generator re-raises its panic from `resume` instead, and the error is
-    /// consumed there.
+    /// with [`Gn::new_coroutine`]): a normal generator re-raises its panic from
+    /// `resume` instead, and the error is consumed there.
     #[inline]
     pub fn get_panic_data(&mut self) -> Option<Box<dyn Any + Send>> {
         self.gen.get_panic_data()
@@ -674,7 +672,7 @@ impl<A: Any> Gn<A> {
     /// [`co_set_para`](crate::co_set_para)) and returns a [`StaticGenerator`],
     /// which can be forgotten safely and, with the `nightly` feature,
     /// implements `Forget`. It does not mark the generator as a coroutine; use
-    /// [`new_coroutine_opt`](Self::new_coroutine_opt) for that.
+    /// [`new_coroutine`](Self::new_coroutine) for that.
     ///
     /// `size` is the stack size in `usize` words (not bytes), matching
     /// [`DEFAULT_STACK_SIZE`].
@@ -690,7 +688,7 @@ impl<A: Any> Gn<A> {
         }
     }
 
-    /// create a new coroutine with default stack size
+    /// create a new coroutine with specified stack size
     ///
     /// A coroutine is a `'static` generator that uses the non-scoped
     /// coroutine API ([`co_yield_with`](crate::co_yield_with),
@@ -700,20 +698,12 @@ impl<A: Any> Gn<A> {
     /// its input/output slots are bound, and a panic in the body is stored for
     /// `get_panic_data` instead of propagating out of `resume`.
     ///
-    /// The returned [`StaticGenerator`] can be forgotten safely and, with the
-    /// `nightly` feature, implements `Forget`.
-    pub fn new_coroutine<T: Any, F>(f: F) -> StaticGenerator<A, T>
-    where
-        F: FnOnce() -> T + Send + 'static,
-    {
-        Self::new_coroutine_opt(DEFAULT_STACK_SIZE, f)
-    }
-
-    /// create a new coroutine with specified stack size
-    ///
     /// `size` is the stack size in `usize` words (not bytes), matching
     /// [`DEFAULT_STACK_SIZE`].
-    pub fn new_coroutine_opt<T: Any, F>(size: usize, f: F) -> StaticGenerator<A, T>
+    ///
+    /// The returned [`StaticGenerator`] can be forgotten safely and, with the
+    /// `nightly` feature, implements `Forget`.
+    pub fn new_coroutine<T: Any, F>(size: usize, f: F) -> StaticGenerator<A, T>
     where
         F: FnOnce() -> T + Send + 'static,
     {

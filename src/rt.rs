@@ -158,7 +158,7 @@ pub struct Context {
     pub _ref: u32,
     /// whether this context was created as a coroutine
     ///
-    /// Set by the coroutine constructors (`Gn::new_coroutine*`).
+    /// Set by the coroutine constructor (`Gn::new_coroutine`).
     pub is_coroutine: bool,
     /// context local storage
     pub local_data: *mut u8,
@@ -397,11 +397,11 @@ pub fn is_generator() -> bool {
 
 /// check if the current context is a coroutine
 ///
-/// Coroutines created with `Gn::new_coroutine`/`Gn::new_coroutine_opt` carry a
-/// flag on their context, so this returns immediately for the running
-/// coroutine without walking the context stack. When the running context is a
-/// normal generator nested inside a coroutine, this walks the context stack to
-/// find the enclosing coroutine, matching `co_ctx`.
+/// Coroutines created with `Gn::new_coroutine` carry a flag on their context,
+/// so this returns immediately for the running coroutine without walking the
+/// context stack. When the running context is a normal generator nested inside
+/// a coroutine, this walks the context stack to find the enclosing coroutine,
+/// matching `co_ctx`.
 #[inline]
 pub fn is_coroutine() -> bool {
     let env = ContextStack::current();
