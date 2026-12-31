@@ -18,6 +18,7 @@
 #[macro_use]
 extern crate log;
 
+mod backtrace;
 mod detail;
 mod gen_impl;
 mod reg_context;

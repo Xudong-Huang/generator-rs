@@ -126,6 +126,24 @@ fn unbound_slot(msg: &str) -> ! {
     panic!("{msg}: no slot bound to this context");
 }
 
+/// Registers recorded by the stack overflow handler at the faulting
+/// instruction.
+///
+/// The handler runs on the faulting thread and must not allocate, so it only
+/// stores these raw values. The abandoned frames are walked and the backtrace
+/// is printed later, back on the parent stack, by
+/// [`crate::backtrace::print_overflow`]. All fields are zero on targets where
+/// the handler cannot read the faulting context.
+#[derive(Debug, Copy, Clone, Default)]
+pub struct FaultRegs {
+    /// Instruction pointer of the faulting instruction.
+    pub pc: usize,
+    /// Stack pointer at the fault.
+    pub sp: usize,
+    /// Frame pointer at the fault (0 when not available).
+    pub fp: usize,
+}
+
 /// generator context
 ///
 /// Fields are ordered for the hot yield/resume paths. Coroutines (for example
@@ -174,6 +192,11 @@ pub struct Context {
     /// recorded an overflow for this context; `resume_gen` turns it into
     /// `Error::StackErr` on the parent stack.
     pub overflowed: bool,
+    /// faulting registers recorded by the overflow handler
+    ///
+    /// The handler fills this before yielding out, and `resume_gen` uses it
+    /// to walk the abandoned frames and print a best-effort backtrace.
+    pub overflow_regs: FaultRegs,
 }
 
 // On x86_64 Unix the 64-byte register context is followed by the hot fields
@@ -197,6 +220,7 @@ impl Context {
             err: None,
             stack_guard: (0, 0),
             overflowed: false,
+            overflow_regs: FaultRegs::default(),
         }
     }
 

@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and returns immediately; a normal generator nested in a coroutine falls back
   to walking the context stack. A non-null `local_data` no longer marks a
   generator as a coroutine.
+- Stack overflow detection now prints a best-effort backtrace of the
+  generator stack before delivering `Error::StackErr`. The signal/exception
+  handler records the faulting instruction pointer, stack pointer and frame
+  pointer without allocating, and the abandoned frames are walked and printed
+  after switching back to the parent stack. On Unix the addresses are
+  resolved with `dladdr` (module path and exported symbol names); caller
+  chains need frame pointers (`-C force-frame-pointers=yes`, kept by default
+  on macOS and aarch64). When no call stack or symbol names are available, a
+  note points to `addr2line`, a debugger or rebuilding with frame pointers
+  instead. Windows x64 prints only the faulting address because its ABI
+  unwinds with unwind tables rather than a frame pointer chain.
 
 ### Changed
 

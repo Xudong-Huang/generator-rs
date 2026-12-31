@@ -823,6 +823,7 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
             let offset = self.context.end_offset();
             self.stack.reset_after_overflow(offset);
             self.context.overflowed = false;
+            self.context.overflow_regs = Default::default();
         }
 
         &mut self.ret as *mut _
@@ -914,9 +915,11 @@ impl<'a, A, T> GeneratorImpl<'a, A, T> {
         // this would propagate the panic until root context
         // if it's a coroutine just stop propagate
         if self.context.overflowed {
-            // The signal/exception handler only records the overflow, since
-            // it cannot allocate on the faulting thread. Build the error here,
-            // back on the parent stack, and deliver it like any other error.
+            // The signal/exception handler only records the overflow and the
+            // faulting registers, since it cannot allocate on the faulting
+            // thread. Print the backtrace and build the error here, back on
+            // the parent stack, and deliver it like any other error.
+            crate::backtrace::print_overflow(&self.context, &self.stack);
             self.context.err = Some(Box::new(Error::StackErr));
         }
 
@@ -1155,5 +1158,11 @@ mod test {
         // the handler must remember that it reported the overflow, so that
         // dropping the generator does not panic a second time
         assert!(g.is_overflowed());
+
+        // on targets where the handler reads the faulting context, the
+        // instruction pointer must be recorded for the backtrace printer
+        if crate::stack::overflow::FAULT_REGS_SUPPORTED {
+            assert_ne!(g.gen.context.overflow_regs.pc, 0);
+        }
     }
 }

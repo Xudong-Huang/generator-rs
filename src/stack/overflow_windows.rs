@@ -10,9 +10,48 @@ use super::windows_bindings::{
     AddVectoredExceptionHandler, GetStdHandle, WriteFile, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_POINTERS, EXCEPTION_STACK_OVERFLOW, STD_ERROR_HANDLE,
 };
-use crate::rt::{guard, Context, ContextStack};
+use crate::rt::{guard, Context, ContextStack, FaultRegs};
 
 use std::sync::Once;
+
+/// Whether [`fault_regs`] can read the faulting registers on this target.
+#[cfg(test)]
+pub(crate) const FAULT_REGS_SUPPORTED: bool = cfg!(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64"
+));
+
+/// Read the registers saved in the exception context at the faulting
+/// instruction.
+///
+/// Runs inside the vectored exception handler, so it must not allocate or
+/// take locks: it only reads the context the kernel passed to the handler.
+fn fault_regs(context: &CONTEXT) -> FaultRegs {
+    cfg_select! {
+        target_arch = "x86_64" => FaultRegs {
+            pc: context.Rip as usize,
+            sp: context.Rsp as usize,
+            fp: context.Rbp as usize,
+        },
+        target_arch = "x86" => FaultRegs {
+            pc: context.Eip as usize,
+            sp: context.Esp as usize,
+            fp: context.Ebp as usize,
+        },
+        target_arch = "aarch64" => {
+            // SAFETY: the context is the live ARM64_NT_CONTEXT from the
+            // exception record, and `Fp` (x29) is part of its integer state.
+            let fp = unsafe { context.Anonymous.Anonymous.Fp };
+            FaultRegs {
+                pc: context.Pc as usize,
+                sp: context.Sp as usize,
+                fp: fp as usize,
+            }
+        }
+        _ => FaultRegs::default(),
+    }
+}
 
 unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTERS) -> i32 {
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
@@ -67,8 +106,10 @@ unsafe extern "system" fn vectored_handler(exception_info: *mut EXCEPTION_POINTE
         let cur = env.top();
         // Only record the overflow here: the handler runs on the faulting
         // thread, which may hold the allocator lock, so it must not allocate.
-        // `resume_gen` builds `Error::StackErr` after switching back to the
-        // parent stack.
+        // `resume_gen` builds `Error::StackErr` and prints the backtrace after
+        // switching back to the parent stack. Read the faulting registers
+        // before `context_init` below overwrites the context with the parent's.
+        cur.overflow_regs = fault_regs(context);
         cur.overflowed = true;
 
         // Resume the parent through the OS's exception return path instead of

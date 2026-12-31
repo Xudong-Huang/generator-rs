@@ -1,4 +1,4 @@
-use crate::rt::{guard, ContextStack};
+use crate::rt::{guard, ContextStack, FaultRegs};
 
 use crate::yield_::yield_now;
 use libc::{sigaction, sighandler_t, SA_ONSTACK, SA_SIGINFO, SIGBUS, SIGSEGV};
@@ -30,6 +30,140 @@ impl SavedAction {
 static OLD_SIGSEGV: SavedAction = SavedAction::new();
 static OLD_SIGBUS: SavedAction = SavedAction::new();
 
+/// Whether [`fault_regs`] can read the faulting registers on this target.
+#[cfg(test)]
+pub(crate) const FAULT_REGS_SUPPORTED: bool = cfg_select! {
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "android")
+    ) => true,
+    all(target_arch = "x86_64", target_os = "macos") => true,
+    all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "android")
+    ) => true,
+    all(target_arch = "aarch64", target_os = "macos") => true,
+    all(
+        target_arch = "x86",
+        any(target_os = "linux", target_os = "android"),
+        not(target_env = "musl")
+    ) => true,
+    all(target_arch = "arm", any(target_os = "linux", target_os = "android")) => true,
+    all(target_arch = "riscv64", target_os = "linux") => true,
+    all(target_arch = "loongarch64", target_os = "linux") => true,
+    _ => false,
+};
+
+/// Read the registers saved in the signal context at the faulting
+/// instruction.
+///
+/// Runs inside the signal handler, so it must not allocate or take locks: it
+/// only reads the context the kernel passed to the handler. Returns zeros on
+/// targets whose context layout is not handled here.
+unsafe fn fault_regs(ctx: *mut libc::c_void) -> FaultRegs {
+    if ctx.is_null() {
+        return FaultRegs::default();
+    }
+
+    cfg_select! {
+        all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "android")
+        ) => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let gregs = &uc.uc_mcontext.gregs;
+            FaultRegs {
+                pc: gregs[libc::REG_RIP as usize] as usize,
+                sp: gregs[libc::REG_RSP as usize] as usize,
+                fp: gregs[libc::REG_RBP as usize] as usize,
+            }
+        }
+        all(target_arch = "x86_64", target_os = "macos") => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let mc = uc.uc_mcontext;
+            if mc.is_null() {
+                FaultRegs::default()
+            } else {
+                let ss = &(*mc).__ss;
+                FaultRegs {
+                    pc: ss.__rip as usize,
+                    sp: ss.__rsp as usize,
+                    fp: ss.__rbp as usize,
+                }
+            }
+        }
+        all(
+            target_arch = "aarch64",
+            any(target_os = "linux", target_os = "android")
+        ) => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let mc = &uc.uc_mcontext;
+            FaultRegs {
+                pc: mc.pc as usize,
+                sp: mc.sp as usize,
+                fp: mc.regs[29] as usize,
+            }
+        }
+        all(target_arch = "aarch64", target_os = "macos") => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let mc = uc.uc_mcontext;
+            if mc.is_null() {
+                FaultRegs::default()
+            } else {
+                let ss = &(*mc).__ss;
+                FaultRegs {
+                    pc: ss.__pc as usize,
+                    sp: ss.__sp as usize,
+                    fp: ss.__fp as usize,
+                }
+            }
+        }
+        all(
+            target_arch = "x86",
+            any(target_os = "linux", target_os = "android"),
+            not(target_env = "musl")
+        ) => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let gregs = &uc.uc_mcontext.gregs;
+            FaultRegs {
+                pc: gregs[libc::REG_EIP as usize] as u32 as usize,
+                sp: gregs[libc::REG_ESP as usize] as u32 as usize,
+                fp: gregs[libc::REG_EBP as usize] as u32 as usize,
+            }
+        }
+        all(target_arch = "arm", any(target_os = "linux", target_os = "android")) => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let mc = &uc.uc_mcontext;
+            FaultRegs {
+                // Thumb return addresses carry bit 0 as the instruction-set
+                // selector; clear it so the address resolves.
+                pc: (mc.arm_pc as usize) & !1,
+                sp: mc.arm_sp as usize,
+                fp: mc.arm_fp as usize,
+            }
+        }
+        all(target_arch = "riscv64", target_os = "linux") => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let gregs = &uc.uc_mcontext.__gregs;
+            FaultRegs {
+                pc: gregs[0] as usize,
+                sp: gregs[2] as usize,
+                fp: gregs[8] as usize,
+            }
+        }
+        all(target_arch = "loongarch64", target_os = "linux") => {
+            let uc = &*(ctx as *const libc::ucontext_t);
+            let mc = &uc.uc_mcontext;
+            FaultRegs {
+                pc: mc.__pc as usize,
+                sp: mc.__gregs[3] as usize,
+                fp: mc.__gregs[22] as usize,
+            }
+        }
+        _ => FaultRegs::default(),
+    }
+}
+
 /// Write `msg` to stderr without allocating or taking any lock.
 ///
 /// This runs inside the signal handler, where the fault may have been raised
@@ -60,16 +194,16 @@ unsafe fn write_stderr(msg: &[u8]) {
 // comments on https://github.com/rust-lang/rust/issues/26458.
 //
 // A pointer to the exception context is passed as the third argument. This
-// context is usually compatible with libc::ucontext_t. However some architectures
-// (like powerpc64) do not provide the ucontext_t type in glibc. Since we do not
-// use the context information, it is represented as a generic pointer.
-// see: https://github.com/rust-lang/libc/pull/3986 / https://github.com/rust-lang/libc/pull/3986
+// context is usually compatible with libc::ucontext_t, which `fault_regs`
+// reads on architectures whose layout is handled. Some architectures (like
+// powerpc64) do not expose a usable ucontext_t in libc, so the parameter
+// itself is a generic pointer.
+// see: https://github.com/rust-lang/libc/pull/3986 / https://github.com/rust-lang/libc/issues/3964
 unsafe extern "C" fn signal_handler(
     signum: libc::c_int,
     info: *mut libc::siginfo_t,
-    ctx: *mut libc::c_void, // workaroung for ppc64le missing ucontext_t in rust libc. See: https://github.com/rust-lang/libc/issues/3964
+    ctx: *mut libc::c_void,
 ) {
-    let _ctx = &mut *ctx;
     let addr = (*info).si_addr() as usize;
     let stack_guard = guard::current();
 
@@ -110,9 +244,16 @@ unsafe extern "C" fn signal_handler(
     let first_overflow = !context.overflowed;
     // Only record the overflow here: this is a signal handler running on the
     // faulting thread, which may hold the allocator lock, so it must not
-    // allocate. `resume_gen` builds `Error::StackErr` after switching back to
-    // the parent stack.
-    context.overflowed = true;
+    // allocate. `resume_gen` builds `Error::StackErr` and prints the backtrace
+    // after switching back to the parent stack.
+    //
+    // Read the faulting registers before the macOS trampoline path below
+    // rewrites the context. A second signal for an already overflowed stack
+    // comes from the trampoline itself, so keep the original faulting context.
+    if !context.overflowed {
+        context.overflow_regs = fault_regs(ctx);
+        context.overflowed = true;
+    }
 
     #[cfg(target_os = "macos")]
     if first_overflow && return_to_trampoline(ctx, &stack_guard) {
