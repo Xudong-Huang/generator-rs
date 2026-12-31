@@ -28,8 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chains need frame pointers (`-C force-frame-pointers=yes`, kept by default
   on macOS and aarch64). When no call stack or symbol names are available, a
   note points to `addr2line`, a debugger or rebuilding with frame pointers
-  instead. Windows x64 prints only the faulting address because its ABI
-  unwinds with unwind tables rather than a frame pointer chain.
+  instead. On Windows x64 the frames are walked with `RtlVirtualUnwind`, and
+  the note emits an `llvm-symbolizer --relative-address` command for MSVC
+  builds so relocated executables still resolve to PDB source lines (or an
+  `addr2line` command for GNU builds).
 
 ### Changed
 
