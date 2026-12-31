@@ -301,6 +301,20 @@ mod tests {
 
     const PC: usize = 0x2000;
 
+    /// Fake return address for frame `i`. Even so the ARM Thumb-bit clearing
+    /// (`& !1`) leaves it unchanged.
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        all(target_arch = "x86_64", not(windows)),
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    ))]
+    fn fake_ret(i: usize) -> usize {
+        0x1000 + i * 2
+    }
+
     /// Build a synthetic stack of `depth` frames using the frame record
     /// layout of this target. Returns the backing storage (kept alive by the
     /// caller), the stack bounds and the faulting registers.
@@ -322,7 +336,7 @@ mod tests {
                 0
             };
             stack[i * 2] = prev;
-            stack[i * 2 + 1] = 0x1000 + i;
+            stack[i * 2 + 1] = fake_ret(i);
         }
         let regs = FaultRegs {
             pc: PC,
@@ -349,7 +363,7 @@ mod tests {
                 0
             };
             stack[i * 2] = prev;
-            stack[i * 2 + 1] = 0x1000 + i;
+            stack[i * 2 + 1] = fake_ret(i);
         }
         let regs = FaultRegs {
             pc: PC,
@@ -373,7 +387,7 @@ mod tests {
         let (_stack, lo, hi, regs) = build_stack(DEPTH);
 
         let mut expected = vec![PC];
-        expected.extend((0..DEPTH).map(|i| 0x1000 + i));
+        expected.extend((0..DEPTH).map(fake_ret));
         assert_eq!(collect_frames(regs, lo, hi), expected);
     }
 
