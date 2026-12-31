@@ -309,6 +309,12 @@ impl<A: 'static, T: 'static, const LOCAL: bool> StaticGenerator<A, T, LOCAL> {
     /// [`Self::get_local_data`], including while the generator is suspended or
     /// moved to another thread, and that any owned data behind it is reclaimed
     /// exactly once.
+    ///
+    /// The pointer is opaque to this crate and interpreted by consumers. For
+    /// example, a coroutine that calls `may` APIs (including
+    /// `may::coroutine_local!`) must point at a valid `may` coroutine local-data
+    /// allocation; a valid pointer of the wrong type or layout can cause
+    /// undefined behavior in safe consumer code.
     #[inline]
     pub unsafe fn set_local_data(&mut self, data: *mut u8) {
         assert!(
