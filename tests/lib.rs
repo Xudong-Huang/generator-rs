@@ -691,10 +691,11 @@ fn test_co_set_para_outside_coroutine() {
 #[should_panic(expected = "co_get_yield called outside a coroutine context")]
 fn test_co_helpers_reject_plain_generator() {
     // a normal generator is not a coroutine context
-    let mut g = Gn::<()>::new_opt_static(0x800, || {
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_opt(0x800, || {
         let _ = co_get_yield::<u32>();
         1u32
-    });
+    })
+    .into();
     let _ = g.resume();
 }
 
@@ -1409,12 +1410,13 @@ fn test_static_coroutine_generator() {
 #[test]
 fn test_local_data_does_not_mark_coroutine() {
     // local data alone no longer marks a generator as a coroutine; only the
-    // dedicated coroutine constructors do
-    let mut g = Gn::<()>::new_opt_static(0x800, || {
+    // dedicated coroutine constructor does
+    let mut g: StaticGenerator<(), u32> = Gn::<()>::new_opt(0x800, || {
         assert!(!is_coroutine());
         assert_eq!(get_local_data(), std::ptr::null_mut());
         1u32
-    });
+    })
+    .into();
     g.set_local_data(std::ptr::dangling_mut::<u8>());
     assert_eq!(g.resume(), Some(1));
     assert!(g.is_done());

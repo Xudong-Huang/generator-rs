@@ -14,9 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constructed with `Gn::new_scoped_static`, `Gn::new_scoped_local_static`,
   `Gn::new_scoped_opt_static` and `Gn::new_scoped_opt_local_static`, and
   implement `Forget` with the `nightly` feature.
-- `Gn::new_opt_static` is the static counterpart of `Gn::new_opt` for the
-  non-scoped coroutine API: it binds the context slots used by
-  `co_yield_with`/`co_get_yield`/`co_set_para` and returns a `StaticGenerator`.
 - `Gn::new_coroutine` creates a coroutine: it marks the generator's context
   with a coroutine flag, binds the context slots, and returns a
   `StaticGenerator`. `is_coroutine()` checks the flag on the running context
